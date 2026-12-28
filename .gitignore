@@ -1,0 +1,19 @@
+# Secrets and runtime keys (never commit)
+*.key
+*.pem
+*.seed
+.env
+.env.*
+
+# Runtime logs and temporary artifacts
+*.log
+*.jsonl
+*.tmp
+
+# Binaries and build caches
+bin/
+*.exe
+web/node_modules/
+
+# Keep web/dist committed so judges need only Go.
+!web/dist/

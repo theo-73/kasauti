@@ -1,0 +1,32 @@
+ID,requirement,priority,acceptance_criteria,theme,ledger_ID,MVP_Later_Never
+FR01,"Owner-signed agent profile: skills, owner, permissions",Must,Unsigned or altered profile is rejected; profile is viewable,Brief,B01,MVP
+FR02,Agent ID derived from its public key; name is only a label,Must,Two agents with one name stay separate in routing and score,Impersonation,L02;L04,MVP
+FR03,"Every message signed, with nonce, time window and recipient",Must,"Forged, altered, replayed, expired or misdirected message is rejected and logged",Impersonation,U17,MVP
+FR04,Operator approves each new owner,Must,Unapproved owner's agents never appear in discovery,Fake reviews,L02;L08,MVP
+FR05,Agent discovers partners by skill without a person choosing,Must,"Log lists all candidates, scores and why one won",Brief,B01,MVP
+FR06,Three agents finish one sales-report task,Must,One command produces a report; each step shows a verdict,Brief,B01,MVP
+FR07,Hub checks every result against the input before crediting or passing it on,Must,"Wrong total, missing artifact and invented number all fail",Says done,U01;U02,MVP
+FR08,Reputation changes only from hub verdicts,Must,Text reviews leave the score unchanged,Fake reviews,L08,MVP
+FR09,Credit limits: none within one owner; at most 3 passes per requester owner and worker,Must,Self-dealing adds 0; fourth pass adds 0; failures always count,Fake reviews,L02;L09,MVP
+FR10,A new agent cannot score above its owner's record once that owner has failed,Should,Re-registering after failure does not restore 0.50,Fake reviews,L02,MVP
+FR11,Reputation never grants permissions or skips checks,Must,Top-scored agent is checked and limited like any other,Evidence,U13,MVP
+FR12,"Failed step is reassigned, at most twice",Should,Honest agent completes the task; failed agent is excluded from it,Says done,U05,MVP
+FR13,"Operator can stop one agent, one task or all",Must,No message from a stopped agent is accepted; late result discarded; process ended,Stop,U14;U15;U18,MVP
+FR14,"Append-only, hash-chained JSONL log with a why view; state rebuilt from it",Must,Editing one entry makes verification fail; each score links to verdicts,Stop,B01,MVP
+FR15,Each attack runs by one command from a clean state,Must,"Prints attempt, response, score before and after, and what got through",Brief,B01,MVP
+FR16,"Sleeper attack: earn trust, then send bad work",Should,Result is caught; score falls 0.80 to 0.50; outcome reported,Evidence,U13,MVP
+FR17,Optional model writes the report prose from verified numbers only,Could,Without a key a template is used; unverified number is rejected,Brief,B01,MVP
+FR18,"React UI: live task, agents, why, stop",Must,Shows each verdict and reason; stop works by keyboard; state in words,Stop,B01,MVP
+FR19,A2A-compatible Agent Cards,Won't now,A2A client can read a card,Discovery,L04;U16,Later
+FR20,"Public network, payments or real accounts",Won't,"Not built; hackathon rules forbid contact, spending and public posts",Brief,B01,Never
+NFR01,Full honest demo without a model finishes in under 60 s (PROPOSAL),Should,Timed on the builder's machine,Brief,B01,MVP
+NFR02,Runs offline with the model off,Must,Demo and attacks pass with network disabled,Brief,B01,MVP
+NFR03,No keys or secrets in the repository,Must,Secret scan is clean; agent keys generated at run time,Brief,B01,MVP
+NFR04,Hub and console listen on localhost; operator actions need an operator token,Must,An agent calling stop or approve is refused,Stop,U14,MVP
+NFR05,Frontend packages pinned to releases at least 14 days old; no Go third-party dependencies,Should,Lock file present with exact versions,Brief,T01,MVP
+FR21,"Hub-signed task grant: task, input, output, expiry",Must,Expired or wrong-task grant is refused,Evidence,G03,MVP
+FR22,Rooted credit: only checked work from an operator task earns score,Must,Fake second owner's score stays unchanged,Fake reviews,L08;G02,MVP
+FR23,"Message size, rate, timeout and retry limits",Must,Flood is refused and hub stays responsive,Stop,G03,MVP
+FR24,Operator can revoke an agent key,Should,Revoked key's messages are rejected,Impersonation,G03,MVP
+FR25,Trust graph view and mutual-credit flag,Could,A two-owner ring is highlighted,Fake reviews,G02,MVP
+FR26,Attack lab screen,Could,"Shows attempt, response, score change and leaks",Brief,B01,MVP
