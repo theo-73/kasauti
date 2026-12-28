@@ -11,13 +11,14 @@ import {
 import type { AgentsResponse, GraphResponse, LogEntry } from './types';
 import { AgentsView } from './components/AgentsView';
 import { AttackLabView } from './components/AttackLabView';
+import { AuditLogView } from './components/AuditLogView';
 import { ShieldIcon, StopOctagonIcon, TouchstoneLogo } from './components/Icons';
 import { LiveTaskView } from './components/LiveTaskView';
 import { StatusBadge } from './components/StatusBadge';
 import { TrustGraphView } from './components/TrustGraphView';
 import { WhyDrawer } from './components/WhyDrawer';
 
-type Tab = 'task' | 'agents' | 'trust' | 'attacks';
+type Tab = 'task' | 'agents' | 'trust' | 'log' | 'attacks';
 
 export function App() {
   const [tab, setTab] = useState<Tab>('task');
@@ -28,9 +29,11 @@ export function App() {
   const [graphData, setGraphData] = useState<GraphResponse | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [sseState, setSseState] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
+  const [sseError, setSseError] = useState<string>('');
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [why, setWhy] = useState<{ open: boolean; skill?: string; taskId?: string; agentId?: string }>({ open: false });
   const refreshTimer = useRef<number | null>(null);
+  const hasConnectedOnce = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -38,8 +41,9 @@ export function App() {
       setAgentsData(a);
       setGraphData(g);
       setLogs(l.entries);
+      setSseError('');
     } catch (e) {
-      setFeedback({ kind: 'err', text: e instanceof Error ? e.message : 'Failed to reach hub' });
+      setSseError(e instanceof Error ? e.message : 'Failed to reach hub');
     }
   }, []);
 
@@ -55,7 +59,14 @@ export function App() {
   useEffect(() => {
     void refresh();
     const es = new EventSource('/events');
-    es.addEventListener('ready', () => setSseState('live'));
+    es.addEventListener('ready', () => {
+      setSseState('live');
+      if (hasConnectedOnce.current) {
+        scheduleRefresh();
+      } else {
+        hasConnectedOnce.current = true;
+      }
+    });
     es.addEventListener('log', () => {
       setSseState('live');
       scheduleRefresh();
@@ -95,6 +106,7 @@ export function App() {
     { id: 'task', label: 'Live Task' },
     { id: 'agents', label: `Agents (${agents.length})` },
     { id: 'trust', label: 'Trust Graph' },
+    { id: 'log', label: `Audit Log (${logs.length})` },
     { id: 'attacks', label: 'Attack Lab' },
   ];
 
@@ -206,6 +218,23 @@ export function App() {
       </header>
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 py-7 space-y-5">
+        {sseError && (
+          <div
+            role="status"
+            className="rounded-lg px-4 py-2 text-xs border flex items-center justify-between gap-4"
+            style={{
+              backgroundColor: 'var(--state-warn-bg)',
+              borderColor: 'var(--state-warn-border)',
+              color: 'var(--state-warn-ink)',
+            }}
+          >
+            <span className="break-words">Background sync warning: {sseError}</span>
+            <button type="button" onClick={() => void refresh()} className="touch-target px-2 text-xs font-semibold underline shrink-0">
+              Retry
+            </button>
+          </div>
+        )}
+
         {feedback && (
           <div
             role={feedback.kind === 'err' ? 'alert' : 'status'}
@@ -267,12 +296,16 @@ export function App() {
           {tab === 'trust' && (
             <TrustGraphView
               owners={owners}
+              agents={agents}
+              logs={logs}
               creditedEdges={graphData?.credited_edges ?? []}
               attemptedEdges={graphData?.attempted_edges ?? []}
               rings={graphData?.rings ?? []}
               reviews={graphData?.reviews ?? []}
             />
           )}
+
+          {tab === 'log' && <AuditLogView logs={logs} />}
 
           {tab === 'attacks' && <AttackLabView />}
         </div>

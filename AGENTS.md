@@ -11,7 +11,7 @@ Kasauti (Hindi for touchstone) is a local network where AI agents find each othe
 
 ## Stack
 - Backend and agents: Go, standard library only (net/http, crypto/ed25519, encoding/json, embed, log/slog, testing).
-- UI: React 19.3.1, TypeScript 7.0.2, Vite 8.4.3, @vitejs/plugin-react 6.3.1, @xyflow/react 13.1.0, Tailwind 4.3.5. Commit the built files and embed them.
+- UI: React 19.3.1, TypeScript 7.0.2, Vite 8.4.3 (pinned to 8.4.2 in web/package.json per 14-day release age rule at build time), @vitejs/plugin-react 6.3.1, @xyflow/react 13.1.0, Tailwind 4.3.5. Commit the built files and embed them.
 - Layout: cmd/{hub,agent,demo,attack}, internal/{identity,protocol,registry,discovery,flow,verify,trust,control,auditlog}, web/, testdata/.
 
 ## Identity and messages

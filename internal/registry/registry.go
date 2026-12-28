@@ -118,6 +118,9 @@ func (r *Registry) RegisterOwner(name, pubB64 string) (*Owner, error) {
 	if len(trimmed) > 80 {
 		return nil, errors.New("owner name exceeds 80 bytes")
 	}
+	if identity.HasControlChar(name) {
+		return nil, errors.New("owner name contains control characters")
+	}
 	pub, err := identity.DecodePublicKey(pubB64)
 	if err != nil {
 		return nil, err

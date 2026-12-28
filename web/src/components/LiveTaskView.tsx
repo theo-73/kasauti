@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Background, Controls, MarkerType, Position, ReactFlow, type Edge, type Node } from '@xyflow/react';
 import { formatPaise, shortId } from '../api';
 import type { Agent, Owner, Task } from '../types';
@@ -36,6 +36,21 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
   const [csv, setCsv] = useState<string>(DEFAULT_CSV);
   const [showSubmit, setShowSubmit] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [confirmStopTask, setConfirmStopTask] = useState(false);
+
+  useEffect(() => {
+    if (!confirmStopTask) return;
+    const t = window.setTimeout(() => setConfirmStopTask(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [confirmStopTask]);
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setCsv(text);
+    e.target.value = '';
+  };
 
   const sortedTasks = useMemo(
     () => [...tasks].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)),
@@ -219,12 +234,22 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
             <button
               type="button"
               disabled={!hasToken}
-              onClick={() => void onStopTask(task.id)}
-              title={hasToken ? 'Stop this task immediately' : 'Enter operator token in header first'}
+              onClick={() => {
+                if (!confirmStopTask) {
+                  setConfirmStopTask(true);
+                  return;
+                }
+                setConfirmStopTask(false);
+                void onStopTask(task.id);
+              }}
+              title={hasToken ? 'Stop this task immediately (click twice to confirm)' : 'Enter operator token in header first'}
               className="touch-target stop-btn rounded-lg px-4 text-sm font-medium disabled:opacity-60 disabled:cursor-not-allowed ui-fade"
             >
-              Stop Task
+              {confirmStopTask ? 'Confirm Stop?' : 'Stop Task'}
             </button>
+          )}
+          {!hasToken && task && !['COMPLETED', 'FAILED', 'REJECTED', 'CANCELED'].includes(task.state) && (
+            <span className="text-xs text-[var(--state-warn-ink)]">Enter token in header to stop task</span>
           )}
         </div>
       </div>
@@ -235,7 +260,13 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
             <label htmlFor="csv-input" className="text-sm font-semibold text-[var(--ink-primary)]">
               Sales CSV payload (requires operator token)
             </label>
-            <span className="text-xs text-[var(--ink-muted)]">Expected header: order_id,date,region,product,quantity,unit_price</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="touch-target inline-flex items-center rounded-lg border border-[var(--border-strong)] bg-[var(--surface-canvas)] px-3 text-xs font-medium text-[var(--ink-primary)] cursor-pointer hover:bg-[var(--surface-subtle)]">
+                Upload .csv
+                <input type="file" accept=".csv,text/csv" onChange={(e) => void handleFileUpload(e)} className="sr-only" />
+              </label>
+              <span className="text-xs text-[var(--ink-muted)]">order_id,date,region,product,quantity,unit_price</span>
+            </div>
           </div>
           <textarea
             id="csv-input"
@@ -350,7 +381,7 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
                 </p>
                 {task.report_template && (
                   <details className="text-xs text-[var(--ink-secondary)]">
-                    <summary className="cursor-pointer font-medium py-1 hover:text-[var(--ink-primary)]">
+                    <summary className="cursor-pointer min-h-[44px] inline-flex items-center font-medium hover:text-[var(--ink-primary)]">
                       Inspect zero-number reporter template
                     </summary>
                     <p className="mt-1 rounded-lg border border-[var(--border-soft)] bg-[var(--surface-panel)] p-3 font-mono-num break-words whitespace-pre-wrap">

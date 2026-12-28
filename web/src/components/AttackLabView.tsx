@@ -93,7 +93,9 @@ export function AttackLabView() {
 
         <p className="text-sm text-[var(--ink-secondary)]">
           {attack.summary}{' '}
-          <span className="font-mono-num text-xs text-[var(--ink-muted)]">({attack.logEntries} verified log entries)</span>
+          <span className="font-mono-num text-xs text-[var(--ink-muted)]">
+            ({attack.logEntries} verified log entries · captured {attack.capturedAt})
+          </span>
         </p>
 
         <div className="overflow-x-auto border-t border-b border-[var(--border-soft)]">

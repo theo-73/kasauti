@@ -162,7 +162,7 @@ func main() {
 	role := flag.String("role", "", "agent role: clean, analyse, or report")
 	name := flag.String("name", "", "display name label")
 	ownerName := flag.String("owner-name", "", "owner display name")
-	pollInterval := flag.Duration("poll", 100*time.Millisecond, "inbox poll interval")
+	pollInterval := flag.Duration("poll", 250*time.Millisecond, "inbox poll interval")
 	flag.Parse()
 
 	if *hubURL == "" || (*role != flow.StepClean && *role != flow.StepAnalyse && *role != flow.StepReport) {
@@ -264,6 +264,10 @@ func main() {
 				if pollErrs == 1 || pollErrs%10 == 0 {
 					fmt.Fprintf(os.Stderr, "agent %s poll error (%d): %v\n", agentID, pollErrs, err)
 				}
+				backoff := time.Duration(min(pollErrs, 8)) * 250 * time.Millisecond
+				if code == http.StatusTooManyRequests || backoff > *pollInterval {
+					time.Sleep(backoff)
+				}
 				continue
 			}
 			pollErrs = 0
@@ -299,7 +303,7 @@ func handleInboxMessage(client *http.Client, hubURL, role string, kp identity.Ke
 		})
 		if err != nil || status != http.StatusOK {
 			fmt.Fprintf(os.Stderr, "agent %s: accept failed (%d): %v %s\n", agentID, status, err, string(raw))
-			return false
+			return status == http.StatusUnauthorized || status == http.StatusForbidden
 		}
 
 		res := flow.ResultBody{Step: offer.Step, Grant: *offer.Grant}
@@ -307,26 +311,44 @@ func handleInboxMessage(client *http.Client, hubURL, role string, kp identity.Ke
 		case flow.StepClean:
 			clean, _, err := verify.CleanCSV(offer.Input)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "agent %s: clean failed: %v\n", agentID, err)
-				return false
+				fmt.Fprintf(os.Stderr, "agent %s: clean failed, declining: %v\n", agentID, err)
+				dStatus, _, _ := sendSigned(client, hubURL, kp, agentID, identity.HubID, msg.TaskID, protocol.TypeDecline, flow.DeclineBody{
+					Step:   offer.Step,
+					Reason: "cannot parse raw CSV: " + err.Error(),
+				})
+				return dStatus == http.StatusUnauthorized || dStatus == http.StatusForbidden
 			}
 			res.CleanResult = &clean
 		case flow.StepAnalyse:
+			if offer.CleanSummary == nil {
+				fmt.Fprintf(os.Stderr, "agent %s: missing clean_summary, declining\n", agentID)
+				dStatus, _, _ := sendSigned(client, hubURL, kp, agentID, identity.HubID, msg.TaskID, protocol.TypeDecline, flow.DeclineBody{
+					Step:   offer.Step,
+					Reason: "missing clean_summary on analyse offer",
+				})
+				return dStatus == http.StatusUnauthorized || dStatus == http.StatusForbidden
+			}
 			clean, rows, err := verify.CleanCSV(offer.Input)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "agent %s: parse clean CSV failed: %v\n", agentID, err)
-				return false
+				fmt.Fprintf(os.Stderr, "agent %s: parse clean CSV failed, declining: %v\n", agentID, err)
+				dStatus, _, _ := sendSigned(client, hubURL, kp, agentID, identity.HubID, msg.TaskID, protocol.TypeDecline, flow.DeclineBody{
+					Step:   offer.Step,
+					Reason: "cannot parse clean CSV: " + err.Error(),
+				})
+				return dStatus == http.StatusUnauthorized || dStatus == http.StatusForbidden
 			}
-			if offer.CleanSummary != nil {
-				clean.RowsIn = offer.CleanSummary.RowsIn
-				clean.Kept = offer.CleanSummary.Kept
-				clean.DroppedTotal = offer.CleanSummary.DroppedTotal
-				clean.DroppedByReason = offer.CleanSummary.DroppedByReason
-			}
+			clean.RowsIn = offer.CleanSummary.RowsIn
+			clean.Kept = offer.CleanSummary.Kept
+			clean.DroppedTotal = offer.CleanSummary.DroppedTotal
+			clean.DroppedByReason = offer.CleanSummary.DroppedByReason
 			stats, err := verify.ComputeStats(clean, rows)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "agent %s: compute stats failed: %v\n", agentID, err)
-				return false
+				fmt.Fprintf(os.Stderr, "agent %s: compute stats failed, declining: %v\n", agentID, err)
+				dStatus, _, _ := sendSigned(client, hubURL, kp, agentID, identity.HubID, msg.TaskID, protocol.TypeDecline, flow.DeclineBody{
+					Step:   offer.Step,
+					Reason: "compute stats failed: " + err.Error(),
+				})
+				return dStatus == http.StatusUnauthorized || dStatus == http.StatusForbidden
 			}
 			res.Stats = &stats
 		case flow.StepReport:
@@ -336,16 +358,15 @@ func handleInboxMessage(client *http.Client, hubURL, role string, kp identity.Ke
 		status, raw, err = sendSigned(client, hubURL, kp, agentID, identity.HubID, msg.TaskID, protocol.TypeResult, res)
 		if err != nil || status != http.StatusOK {
 			fmt.Fprintf(os.Stderr, "agent %s: result failed (%d): %v %s\n", agentID, status, err, string(raw))
+			if status == http.StatusUnauthorized || status == http.StatusForbidden {
+				return true
+			}
 		}
 
 	case "notice":
 		var notice flow.StepVerifiedNotice
 		if err := identity.UnmarshalStrict(msg.Body, &notice); err != nil {
 			return false
-		}
-		if notice.Kind == "stop" {
-			fmt.Fprintf(os.Stderr, "agent %s received operator stop: %s\n", agentID, notice.Reason)
-			return true
 		}
 		if notice.Kind == "step_verified" && notice.NextStep != "" {
 			topID, err := discoverTop(client, hubURL, notice.NextStep, notice.TaskID)
@@ -358,6 +379,9 @@ func handleInboxMessage(client *http.Client, hubURL, role string, kp identity.Ke
 			})
 			if err != nil || status != http.StatusOK {
 				fmt.Fprintf(os.Stderr, "lead %s: offer %s to %s failed (%d): %v %s\n", agentID, notice.NextStep, topID, status, err, string(raw))
+				if status == http.StatusUnauthorized || status == http.StatusForbidden {
+					return true
+				}
 			}
 		}
 	}

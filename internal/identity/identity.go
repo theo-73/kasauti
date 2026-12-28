@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -199,6 +200,15 @@ func SignProfile(ownerPriv ed25519.PrivateKey, p Profile) (SignedProfile, error)
 	}, nil
 }
 
+func HasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // VerifySignedProfile checks the owner's signature over the exact profile bytes,
 // validates all required fields, and returns the decoded Profile and derived agent_id.
 func VerifySignedProfile(sp SignedProfile, ownerPub ed25519.PublicKey) (Profile, string, error) {
@@ -224,6 +234,9 @@ func VerifySignedProfile(sp SignedProfile, ownerPub ed25519.PublicKey) (Profile,
 	if len(name) > 80 {
 		return Profile{}, "", errors.New("profile name exceeds 80 bytes")
 	}
+	if HasControlChar(p.Name) {
+		return Profile{}, "", errors.New("profile name contains control characters")
+	}
 	if p.OwnerID != ownerID {
 		return Profile{}, "", fmt.Errorf("profile owner_id %q does not match owner key %q", p.OwnerID, ownerID)
 	}
@@ -244,6 +257,9 @@ func VerifySignedProfile(sp SignedProfile, ownerPub ed25519.PublicKey) (Profile,
 		if len(ts) > 32 {
 			return Profile{}, "", errors.New("profile skill exceeds 32 bytes")
 		}
+		if HasControlChar(s) {
+			return Profile{}, "", errors.New("profile skill contains control characters")
+		}
 	}
 	if len(p.Permissions) > 16 {
 		return Profile{}, "", errors.New("profile declares too many permissions (max 16)")
@@ -255,6 +271,9 @@ func VerifySignedProfile(sp SignedProfile, ownerPub ed25519.PublicKey) (Profile,
 		}
 		if len(tp) > 64 {
 			return Profile{}, "", errors.New("profile permission exceeds 64 bytes")
+		}
+		if HasControlChar(perm) {
+			return Profile{}, "", errors.New("profile permission contains control characters")
 		}
 	}
 	agentPub, err := DecodePublicKey(p.PublicKey)

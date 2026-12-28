@@ -36,8 +36,8 @@ func (h *Hub) handleGetInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.agentLimiter.Allow(p.From, time.Now().UTC()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "rate limit exceeded (20 msg/s per agent)", "code": "rate_limited"})
+	if !h.inboxLimiter.Allow(p.From, time.Now().UTC()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "inbox polling rate limit exceeded", "code": "rate_limited"})
 		return
 	}
 

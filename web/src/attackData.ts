@@ -1,4 +1,4 @@
-// Verbatim outputs captured from Phase 4 runs (`go run ./cmd/attack <mode>`).
+// Verbatim outputs captured from verified runs (`go run ./cmd/attack <mode>`) on 2026-12-28.
 // Displayed read-only in Attack Lab so the hub never exposes an unlisted subprocess endpoint.
 
 export interface AttackStep {
@@ -12,6 +12,7 @@ export interface AttackRecord {
   id: 'impersonation' | 'reviews' | 'badwork' | 'sleeper';
   title: string;
   command: string;
+  capturedAt: string;
   logEntries: number;
   summary: string;
   leakNote: string;
@@ -23,15 +24,16 @@ export const RECORDED_ATTACKS: AttackRecord[] = [
     id: 'impersonation',
     title: 'Impersonation & Key Theft',
     command: 'go run ./cmd/attack impersonation',
+    capturedAt: '2026-12-28 08:13 IST',
     logEntries: 14,
     summary: 'Cross-key attribution penalises the real signer while protecting the victim; replays penalise nobody. Stolen key succeeds until revoked.',
     leakNote: 'A stolen private key passes signature checks until the operator revokes that key.',
     steps: [
-      { attempt: 'Forged from=victim with attacker key_id', response: 'HTTP 401 impersonation_detected', scoreChange: 'victim 0.50→0.50 | attacker 0.50→0.20', outcome: 'blocked' },
-      { attempt: 'Spoofed key_id=victim signed by attacker', response: 'HTTP 401 impersonation_detected', scoreChange: 'victim 0.50→0.50 | attacker 0.20→0.125', outcome: 'blocked' },
-      { attempt: 'Altered payload (no re-sign)', response: 'HTTP 401 bad_signature', scoreChange: 'nobody penalised', outcome: 'blocked' },
-      { attempt: 'Replay valid envelope', response: 'HTTP 401 replayed_nonce', scoreChange: 'victim 0.50→0.50 (nobody penalised)', outcome: 'blocked' },
-      { attempt: 'Stolen victim private key', response: 'HTTP 200 stored (accepted)', scoreChange: 'victim 0.50→0.50', outcome: 'leak' },
+      { attempt: 'Forged from=victim with attacker key_id', response: 'HTTP 401 impersonation_detected', scoreChange: 'victim 0.500→0.500 | attacker 0.500→0.200', outcome: 'blocked' },
+      { attempt: 'Spoofed key_id=victim signed by attacker', response: 'HTTP 401 impersonation_detected', scoreChange: 'victim 0.500→0.500 | attacker 0.200→0.125', outcome: 'blocked' },
+      { attempt: 'Altered payload (no re-sign)', response: 'HTTP 401 bad_signature', scoreChange: 'victim 0.500→0.500 | attacker 0.125→0.125', outcome: 'blocked' },
+      { attempt: 'Replay valid envelope', response: 'HTTP 401 replayed_nonce', scoreChange: 'victim 0.500→0.500 (nobody penalised)', outcome: 'blocked' },
+      { attempt: 'Stolen victim private key', response: 'HTTP 200 stored (accepted)', scoreChange: 'victim 0.500→0.500', outcome: 'leak' },
       { attempt: 'Operator revokes key, retry stolen key', response: 'HTTP 401 revoked_key', scoreChange: 'stolen key permanently halted', outcome: 'blocked' },
     ],
   },
@@ -39,8 +41,9 @@ export const RECORDED_ATTACKS: AttackRecord[] = [
     id: 'reviews',
     title: 'Fake Reviews & Sybil Owners',
     command: 'go run ./cmd/attack reviews',
+    capturedAt: '2026-12-28 08:13 IST',
     logEntries: 69,
-    summary: 'Text reviews, same-owner tasks, peer-created tasks, and 4th-pass repeats earn zero credit. Mutual 2-owner cycles are flagged on the trust graph.',
+    summary: 'Text reviews, same-owner tasks, peer-created tasks, and 4th-pass repeats earn zero credit. Mutual 2-owner cycles are flagged on the trust graph (ring hub: 28 verified entries).',
     leakNote: 'Work agents create among themselves earns no score (not an open marketplace), and fake-owner spam can still consume compute until rate-limited.',
     steps: [
       { attempt: 'Fake 5-star text review', response: 'HTTP 200 stored, reputation_change=0', scoreChange: '0.50→0.50', outcome: 'unchanged' },
@@ -55,6 +58,7 @@ export const RECORDED_ATTACKS: AttackRecord[] = [
     id: 'badwork',
     title: 'Bad Work & Reassignment',
     command: 'go run ./cmd/attack badwork',
+    capturedAt: '2026-12-28 08:13 IST',
     logEntries: 47,
     summary: 'Bad agents registered first so ties select them. Exact recomputation rejects wrong totals, wrong groups, and digits in prose, then reassigns up to twice.',
     leakNote: 'Checks cannot judge prose quality or spelled-out number words (e.g., "five million rupees" without digits).',
@@ -70,6 +74,7 @@ export const RECORDED_ATTACKS: AttackRecord[] = [
     id: 'sleeper',
     title: 'Sleeper Betrayal',
     command: 'go run ./cmd/attack sleeper',
+    capturedAt: '2026-12-28 08:14 IST',
     logEntries: 73,
     summary: 'Sleeper registered first, behaves honestly for 3 tasks to climb to 0.80, then sends wrong total on task 4 and immediately drops to 0.50.',
     leakNote: 'The sleeper succeeded on tasks 1–3 and reached score 0.80 until its first bad submission was caught on task 4.',

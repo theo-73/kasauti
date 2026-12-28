@@ -240,11 +240,13 @@ func (h *Hub) checkTimeouts() {
 				}
 				agentID := sr.AssignedAgent
 				reqOwner := sr.RequesterOwner
+				beforeRat := h.ledger.Effective(agentID).EffectiveScore
 				reason := fmt.Sprintf("step %s timed out after accepting (%s)", step, h.stepTimeout)
 				e, err := h.appendLog(identity.HubID, "step_timeout", reason, map[string]any{
-					"task_id":  task.ID,
-					"step":     step,
-					"agent_id": agentID,
+					"task_id":      task.ID,
+					"step":         step,
+					"agent_id":     agentID,
+					"score_before": beforeRat,
 				})
 				if err != nil {
 					slog.Error("timeout audit log write failed", "err", err)
@@ -323,17 +325,21 @@ func (h *Hub) applyStopStateLocked(scope, targetID, reason string) {
 					canceled = true
 				}
 			}
-			// If the stopped agent is the Lead and downstream steps are pending, cancel so task cannot hang.
+			// If the stopped agent is the Lead and downstream steps are non-terminal, cancel all of them so nothing hangs.
 			if !canceled && t.LeadAgentID == targetID {
 				hasPending := false
 				for _, sr := range t.Steps {
 					if sr.Status == "pending" {
 						hasPending = true
-						sr.Status = "canceled"
-						sr.Reason = "lead agent stopped before downstream dispatch (no penalty)"
 					}
 				}
 				if hasPending {
+					for _, sr := range t.Steps {
+						if sr.Status == "pending" || sr.Status == "offered" || sr.Status == "accepted" {
+							sr.Status = "canceled"
+							sr.Reason = "lead agent stopped before downstream dispatch (no penalty)"
+						}
+					}
 					t.State = flow.StateCanceled
 					t.Reason = "lead agent stopped before downstream dispatch"
 				}
@@ -376,14 +382,18 @@ func (h *Hub) releaseRevokedAgentLocked(agentID string) error {
 			for _, sr := range t.Steps {
 				if sr.Status == "pending" {
 					hasPending = true
-					sr.Status = "canceled"
-					sr.Reason = "lead key revoked before downstream dispatch (no penalty)"
 				}
 			}
 			if hasPending {
 				const reason = "lead key revoked before downstream dispatch"
 				if _, err := h.appendLog(identity.HubID, "task_cancel", reason, map[string]any{"task_id": t.ID}); err != nil {
 					return err
+				}
+				for _, sr := range t.Steps {
+					if sr.Status == "pending" || sr.Status == "offered" || sr.Status == "accepted" {
+						sr.Status = "canceled"
+						sr.Reason = "lead key revoked before downstream dispatch (no penalty)"
+					}
 				}
 				t.State = flow.StateCanceled
 				t.Reason = reason

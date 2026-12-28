@@ -1,5 +1,5 @@
 # Kasauti build spec (28 Dec 2026)
-Detail for AGENTS.md, which wins on any conflict. Backend is Go; the web interface is required. Nothing is built or tested yet.
+Detail for AGENTS.md, which wins on any conflict. Backend is Go; the web interface is required. *(Implementation note: initial spec draft said "nothing built yet"; see README.md and ONE_PAGE.md for the verified build and test status.)*
 
 ## 1. Latest techniques: use or skip
 | Technique | Call | Why |

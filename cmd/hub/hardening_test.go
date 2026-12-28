@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -376,5 +377,148 @@ func TestFallbackReportRebuildParity(t *testing.T) {
 	}
 	if rebuilt.reg.Artifacts[flow.ArtifactID(task.ID, "report.txt")] == "" {
 		t.Fatal("fallback report.txt artifact missing on rebuild")
+	}
+}
+
+
+func TestUnapprovedOwnerMalformedCSVControlCharsInboxLimiterIdempotencyAndReplay(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	hub, err := NewWithTimeouts(logPath, 80*time.Millisecond, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hub.Handler()
+
+	// 1. Control characters in owner name rejected (400).
+	badOwKP, _ := identity.GenerateKeypair()
+	if rr := doJSON(t, h, http.MethodPost, "/owners", "", map[string]string{
+		"name":       "bad\x1b[31mname",
+		"public_key": identity.EncodeBase64(badOwKP.PublicKey),
+	}); rr.Code != http.StatusBadRequest {
+		t.Fatalf("control-char owner name = %d, want 400", rr.Code)
+	}
+
+	// 2. Unapproved owner blocked from posting reviews or peer_tasks (403, zero penalty).
+	_, unappID, unappKP := registerTestAgent(t, h, "ow-unapp", "unapp", "clean", false, hub.OperatorToken())
+	if rr := signAndPost(t, h, unappKP, unappID, identity.HubID, "r", protocol.TypeReview, "unapp_r", flow.ReviewBody{TargetAgent: unappID, Rating: 5, Text: "nope"}); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "owner_not_approved") {
+		t.Fatalf("unapproved review = %d %s, want 403 owner_not_approved", rr.Code, rr.Body.String())
+	}
+	if rr := signAndPost(t, h, unappKP, unappID, identity.HubID, "", protocol.TypePeerTask, "unapp_p", map[string]string{"csv": sampleCSV(t)}); rr.Code != http.StatusForbidden {
+		t.Fatalf("unapproved peer_task = %d, want 403", rr.Code)
+	}
+	if hub.ledger.Effective(unappID).Failures != 0 {
+		t.Fatal("unapproved rejection must not penalise agent")
+	}
+
+	// 3. Empty/unknown review target_agent rejected.
+	owLead, leadID, leadKP := registerTestAgent(t, h, "ow-lead", "lead", "clean", true, hub.OperatorToken())
+	_, anID, anKP := registerTestAgent(t, h, "ow-an", "analyst", "analyse", true, hub.OperatorToken())
+	if rr := signAndPost(t, h, leadKP, leadID, identity.HubID, "r", protocol.TypeReview, "rev_empty", flow.ReviewBody{TargetAgent: "", Rating: 5, Text: "ok"}); rr.Code != http.StatusBadRequest {
+		t.Fatalf("empty target_agent review = %d, want 400", rr.Code)
+	}
+	if rr := signAndPost(t, h, leadKP, leadID, identity.HubID, "r", protocol.TypeReview, "rev_unk", flow.ReviewBody{TargetAgent: "ag_doesnotexist", Rating: 5, Text: "ok"}); rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown target_agent review = %d, want 404", rr.Code)
+	}
+
+	// 4. Malformed CSV (stray quote) rejected on BOTH POST /tasks and peer_task; Lead score stays 0.50.
+	brokenCSV := "order_id,date,region,product,quantity,unit_price\nORD-1,2026-10-01,North,\"broken,1,10.00\n"
+	if rr := doJSON(t, h, http.MethodPost, "/tasks", hub.OperatorToken(), map[string]string{"csv": brokenCSV}); rr.Code != http.StatusBadRequest {
+		t.Fatalf("broken CSV POST /tasks = %d, want 400", rr.Code)
+	}
+	rrPeerRej := signAndPost(t, h, leadKP, leadID, identity.HubID, "", protocol.TypePeerTask, "peer_bad", map[string]string{"csv": brokenCSV})
+	if rrPeerRej.Code != http.StatusBadRequest {
+		t.Fatalf("broken CSV peer_task = %d, want 400", rrPeerRej.Code)
+	}
+	var peerRejTask flow.Task
+	_ = json.Unmarshal(rrPeerRej.Body.Bytes(), &peerRejTask)
+	if peerRejTask.StartedByOperator || peerRejTask.RequesterOwner != owLead {
+		t.Fatalf("peer reject metadata wrong: %+v", peerRejTask)
+	}
+	if hub.ledger.Effective(leadID).EffectiveScore != 0.5 {
+		t.Fatalf("broken CSV penalised lead: %v", hub.ledger.Effective(leadID).EffectiveScore)
+	}
+
+	// 5. Direct corrupt raw.csv inside processResultLocked fails task WITHOUT penalising worker.
+	rawCSV := sampleCSV(t)
+	cleanRes, _, _ := verify.CleanCSV(rawCSV)
+	rrTCorrupt := doJSON(t, h, http.MethodPost, "/tasks", hub.OperatorToken(), map[string]string{"csv": rawCSV})
+	var tCorrupt flow.Task
+	_ = json.Unmarshal(rrTCorrupt.Body.Bytes(), &tCorrupt)
+	_, cOff := lastOfferGrant(t, readInboxSigned(t, h, leadKP, leadID, "in_c"))
+	signAndPost(t, h, leadKP, leadID, identity.HubID, tCorrupt.ID, protocol.TypeAccept, "acc_c", flow.AcceptBody{Step: "clean", Grant: *cOff.Grant})
+	hub.mu.Lock()
+	hub.reg.Artifacts[flow.ArtifactID(tCorrupt.ID, "raw.csv")] = brokenCSV
+	hub.mu.Unlock()
+	rrResCorrupt := signAndPost(t, h, leadKP, leadID, identity.HubID, tCorrupt.ID, protocol.TypeResult, "res_c", flow.ResultBody{Step: "clean", Grant: *cOff.Grant, CleanResult: &cleanRes})
+	if rrResCorrupt.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("corrupt artifact result = %d, want 422", rrResCorrupt.Code)
+	}
+	if hub.ledger.Effective(leadID).Failures != 0 {
+		t.Fatal("worker was penalised for hub-unparseable raw.csv")
+	}
+
+	// 6. Inbox polling uses dedicated inboxLimiter (20 reads do not block POST /messages).
+	for i := 0; i < 20; i++ {
+		readInboxSigned(t, h, leadKP, leadID, fmt.Sprintf("poll_%d", i))
+	}
+	if rr := signAndPost(t, h, leadKP, leadID, identity.HubID, "r", protocol.TypeReview, "post_after_polls", flow.ReviewBody{TargetAgent: anID, Rating: 5, Text: "not throttled"}); rr.Code != http.StatusOK {
+		t.Fatalf("POST /messages blocked by inbox polling: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 7. Idempotent owner_approve / stop / key_revoke do not emit duplicate audit entries.
+	beforeLen := len(hub.entries)
+	if rr := doJSON(t, h, http.MethodPost, "/owners/"+owLead+"/approve", hub.OperatorToken(), nil); rr.Code != http.StatusOK {
+		t.Fatalf("repeat approve = %d", rr.Code)
+	}
+	if len(hub.entries) != beforeLen {
+		t.Fatalf("idempotent approve appended duplicate entry (%d -> %d)", beforeLen, len(hub.entries))
+	}
+
+	// 8. Stopping Lead while analyse is offered cancels analyse too (not stuck in offered).
+	_, l2ID, l2KP := registerTestAgent(t, h, "ow-l2", "lead2", "clean", true, hub.OperatorToken())
+	rrT := doJSON(t, h, http.MethodPost, "/tasks", hub.OperatorToken(), map[string]string{"csv": rawCSV})
+	var tActive flow.Task
+	_ = json.Unmarshal(rrT.Body.Bytes(), &tActive)
+	_, l2Off := lastOfferGrant(t, readInboxSigned(t, h, l2KP, l2ID, "l2_in"))
+	signAndPost(t, h, l2KP, l2ID, identity.HubID, tActive.ID, protocol.TypeAccept, "l2_acc", flow.AcceptBody{Step: "clean", Grant: *l2Off.Grant})
+	if rr := signAndPost(t, h, l2KP, l2ID, identity.HubID, tActive.ID, protocol.TypeResult, "l2_res", flow.ResultBody{Step: "clean", Grant: *l2Off.Grant, CleanResult: &cleanRes}); rr.Code != http.StatusOK {
+		t.Fatalf("l2 clean pass = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := signAndPost(t, h, l2KP, l2ID, anID, tActive.ID, protocol.TypeOffer, "l2_off_an", flow.OfferBody{Step: "analyse"}); rr.Code != http.StatusOK {
+		t.Fatalf("offer analyse = %d %s", rr.Code, rr.Body.String())
+	}
+	beforeStopLen := len(hub.entries)
+	if rr := doJSON(t, h, http.MethodPost, "/stop", hub.OperatorToken(), map[string]string{"scope": "agent", "target_id": l2ID, "reason": "stop mid analyse"}); rr.Code != http.StatusOK {
+		t.Fatalf("stop l2 = %d", rr.Code)
+	}
+	if rr := doJSON(t, h, http.MethodPost, "/stop", hub.OperatorToken(), map[string]string{"scope": "agent", "target_id": l2ID, "reason": "repeat stop"}); rr.Code != http.StatusOK {
+		t.Fatalf("repeat stop = %d", rr.Code)
+	}
+	if len(hub.entries) != beforeStopLen+1 {
+		t.Fatalf("repeat stop appended duplicate entry (%d -> %d)", beforeStopLen, len(hub.entries))
+	}
+	liveTask := hub.reg.Tasks[tActive.ID]
+	if liveTask.State != flow.StateCanceled || liveTask.Steps["analyse"].Status != "canceled" || liveTask.Steps["report"].Status != "canceled" {
+		t.Fatalf("expected task + analyse + report canceled, got state=%s analyse=%s report=%s",
+			liveTask.State, liveTask.Steps["analyse"].Status, liveTask.Steps["report"].Status)
+	}
+	// Verify replay preserves peer_task rejection metadata, pass credit reason, and canceled steps.
+	_ = anKP
+	_ = hub.Close()
+	rebuilt, err := New(logPath)
+	if err != nil {
+		t.Fatalf("rebuild failed: %v", err)
+	}
+	defer rebuilt.Close()
+	rbPeer := rebuilt.reg.Tasks[peerRejTask.ID]
+	if rbPeer == nil || rbPeer.StartedByOperator || rbPeer.RequesterOwner != owLead {
+		t.Fatalf("rebuilt peer reject lost metadata: %+v", rbPeer)
+	}
+	rbActive := rebuilt.reg.Tasks[tActive.ID]
+	if !strings.Contains(rbActive.Steps["clean"].Reason, "operator-rooted checked pass credited") {
+		t.Fatalf("rebuilt clean pass lost credit reason: %q", rbActive.Steps["clean"].Reason)
+	}
+	if rbActive.Steps["analyse"].Status != "canceled" || rbActive.Steps["report"].Status != "canceled" {
+		t.Fatalf("rebuilt canceled task left step active: analyse=%s report=%s", rbActive.Steps["analyse"].Status, rbActive.Steps["report"].Status)
 	}
 }

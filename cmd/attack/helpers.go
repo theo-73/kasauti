@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"kasauti/internal/auditlog"
 	"kasauti/internal/flow"
@@ -305,37 +306,69 @@ func (lh *liveHub) sendSigned(kp identity.Keypair, from, to, taskID, msgType str
 	return lh.sendEnv(env)
 }
 
+func stripControl(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			b.WriteRune(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// sendSignedRetry re-signs with a fresh nonce on 429 (nonces are recorded before rate-limiting).
+// Keep sendSigned single-shot so flood tests observe 429 directly.
+func (lh *liveHub) sendSignedRetry(kp identity.Keypair, from, to, taskID, msgType string, body any) (int, []byte, error) {
+	for attempt := 0; attempt < 6; attempt++ {
+		code, raw, err := lh.sendSigned(kp, from, to, taskID, msgType, body)
+		if err != nil || code != http.StatusTooManyRequests {
+			return code, raw, err
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return lh.sendSigned(kp, from, to, taskID, msgType, body)
+}
+
 func (lh *liveHub) readInbox(a testAgent) ([]registry.InboxMessage, error) {
-	env, err := lh.signEnv(a.KP, a.ID, identity.HubID, "", protocol.TypeInboxRead, protocol.InboxReadBody{AgentID: a.ID})
-	if err != nil {
-		return nil, err
+	for attempt := 0; attempt < 6; attempt++ {
+		env, err := lh.signEnv(a.KP, a.ID, identity.HubID, "", protocol.TypeInboxRead, protocol.InboxReadBody{AgentID: a.ID})
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequest(http.MethodGet, lh.URL+"/inbox/"+a.ID, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set(protocol.HeaderKeyID, env.KeyID)
+		req.Header.Set(protocol.HeaderPayload, env.Payload)
+		req.Header.Set(protocol.HeaderSig, env.Sig)
+		resp, err := lh.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			time.Sleep(250 * time.Millisecond)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("inbox HTTP %d: %s", resp.StatusCode, string(raw))
+		}
+		var out struct {
+			Messages []registry.InboxMessage `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, err
+		}
+		return out.Messages, nil
 	}
-	req, err := http.NewRequest(http.MethodGet, lh.URL+"/inbox/"+a.ID, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set(protocol.HeaderKeyID, env.KeyID)
-	req.Header.Set(protocol.HeaderPayload, env.Payload)
-	req.Header.Set(protocol.HeaderSig, env.Sig)
-	resp, err := lh.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("inbox HTTP %d: %s", resp.StatusCode, string(raw))
-	}
-	var out struct {
-		Messages []registry.InboxMessage `json:"messages"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out.Messages, nil
+	return nil, fmt.Errorf("inbox read for %s repeatedly rate-limited", a.Name)
 }
 
 func (lh *liveHub) score(agentID string) (float64, error) {
@@ -428,10 +461,10 @@ func acceptAndSubmitClean(lh *liveHub, ag testAgent, taskID string, clean verify
 	if !ok {
 		return 0, nil, fmt.Errorf("no clean offer for %s", ag.Name)
 	}
-	if code, raw, err := lh.sendSigned(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeAccept, flow.AcceptBody{Step: flow.StepClean, Grant: *off.Grant}); err != nil || code != http.StatusOK {
+	if code, raw, err := lh.sendSignedRetry(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeAccept, flow.AcceptBody{Step: flow.StepClean, Grant: *off.Grant}); err != nil || code != http.StatusOK {
 		return code, raw, fmt.Errorf("accept clean: %d %v %s", code, err, string(raw))
 	}
-	return lh.sendSigned(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeResult, flow.ResultBody{Step: flow.StepClean, Grant: *off.Grant, CleanResult: &clean})
+	return lh.sendSignedRetry(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeResult, flow.ResultBody{Step: flow.StepClean, Grant: *off.Grant, CleanResult: &clean})
 }
 
 func acceptAndSubmitAnalyse(lh *liveHub, ag testAgent, taskID string, stats verify.Stats) (int, []byte, error) {
@@ -443,10 +476,10 @@ func acceptAndSubmitAnalyse(lh *liveHub, ag testAgent, taskID string, stats veri
 	if !ok {
 		return 0, nil, fmt.Errorf("no analyse offer for %s", ag.Name)
 	}
-	if code, raw, err := lh.sendSigned(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeAccept, flow.AcceptBody{Step: flow.StepAnalyse, Grant: *off.Grant}); err != nil || code != http.StatusOK {
+	if code, raw, err := lh.sendSignedRetry(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeAccept, flow.AcceptBody{Step: flow.StepAnalyse, Grant: *off.Grant}); err != nil || code != http.StatusOK {
 		return code, raw, fmt.Errorf("accept analyse: %d %v %s", code, err, string(raw))
 	}
-	return lh.sendSigned(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeResult, flow.ResultBody{Step: flow.StepAnalyse, Grant: *off.Grant, Stats: &stats})
+	return lh.sendSignedRetry(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeResult, flow.ResultBody{Step: flow.StepAnalyse, Grant: *off.Grant, Stats: &stats})
 }
 
 func acceptAndSubmitReport(lh *liveHub, ag testAgent, taskID, tmpl string) (int, []byte, error) {
@@ -458,10 +491,10 @@ func acceptAndSubmitReport(lh *liveHub, ag testAgent, taskID, tmpl string) (int,
 	if !ok {
 		return 0, nil, fmt.Errorf("no report offer for %s", ag.Name)
 	}
-	if code, raw, err := lh.sendSigned(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeAccept, flow.AcceptBody{Step: flow.StepReport, Grant: *off.Grant}); err != nil || code != http.StatusOK {
+	if code, raw, err := lh.sendSignedRetry(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeAccept, flow.AcceptBody{Step: flow.StepReport, Grant: *off.Grant}); err != nil || code != http.StatusOK {
 		return code, raw, fmt.Errorf("accept report: %d %v %s", code, err, string(raw))
 	}
-	return lh.sendSigned(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeResult, flow.ResultBody{Step: flow.StepReport, Grant: *off.Grant, ReportTemplate: tmpl})
+	return lh.sendSignedRetry(ag.KP, ag.ID, identity.HubID, taskID, protocol.TypeResult, flow.ResultBody{Step: flow.StepReport, Grant: *off.Grant, ReportTemplate: tmpl})
 }
 
 const okReportTmpl = "Sales audit processed {rows_in} input rows, kept {rows_kept}, and dropped {rows_dropped}. Total verified revenue reached {total}. Regions: {by_region}. Months: {by_month}."

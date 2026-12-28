@@ -12,7 +12,6 @@ import (
 	"kasauti/internal/discovery"
 	"kasauti/internal/flow"
 	"kasauti/internal/identity"
-	"kasauti/internal/registry"
 	"kasauti/internal/verify"
 	"kasauti/web"
 )
@@ -92,6 +91,10 @@ func (h *Hub) handleRegisterOwner(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "owner name must be 1..80 bytes"})
 		return
 	}
+	if identity.HasControlChar(req.Name) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "owner name contains control characters"})
+		return
+	}
 	pub, err := identity.DecodePublicKey(req.PublicKey)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -140,6 +143,10 @@ func (h *Hub) handleApproveOwner(w http.ResponseWriter, r *http.Request) {
 	o, ok := h.reg.Owners[ownerID]
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("unknown owner %q", ownerID)})
+		return
+	}
+	if o.Approved {
+		writeJSON(w, http.StatusOK, *o)
 		return
 	}
 	if _, err := h.appendLog(identity.OperatorOwnerID, "owner_approve", "operator approved owner", map[string]any{
@@ -226,8 +233,12 @@ func (h *Hub) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	nextSeq := h.taskSeq + 1
 	taskID := fmt.Sprintf("task_%d_%s", nextSeq, randomID(""))
-	if err := verify.ValidateCSVHeader(req.CSV); err != nil {
-		if _, logErr := h.appendLog(identity.OperatorOwnerID, "task_reject", err.Error(), map[string]any{"task_id": taskID}); logErr != nil {
+	if _, _, err := verify.CleanCSV(req.CSV); err != nil {
+		if _, logErr := h.appendLog(identity.OperatorOwnerID, "task_reject", err.Error(), map[string]any{
+			"task_id":             taskID,
+			"requester_owner":     identity.OperatorOwnerID,
+			"started_by_operator": true,
+		}); logErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": logErr.Error()})
 			return
 		}
@@ -302,14 +313,28 @@ func (h *Hub) handleStop(w http.ResponseWriter, r *http.Request) {
 	defer h.mu.Unlock()
 	switch req.Scope {
 	case "all":
+		if h.stops.All {
+			writeJSON(w, http.StatusOK, map[string]any{"stopped": true, "scope": req.Scope, "target_id": req.TargetID, "already_stopped": true})
+			return
+		}
 	case "agent":
-		if _, ok := h.reg.Agents[req.TargetID]; !ok {
+		a, ok := h.reg.Agents[req.TargetID]
+		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown agent"})
 			return
 		}
+		if a.Stopped {
+			writeJSON(w, http.StatusOK, map[string]any{"stopped": true, "scope": req.Scope, "target_id": req.TargetID, "already_stopped": true})
+			return
+		}
 	case "task":
-		if _, ok := h.reg.Tasks[req.TargetID]; !ok {
+		t, ok := h.reg.Tasks[req.TargetID]
+		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown task"})
+			return
+		}
+		if h.stops.IsTaskStopped(req.TargetID) || flow.IsTerminal(t.State) {
+			writeJSON(w, http.StatusOK, map[string]any{"stopped": true, "scope": req.Scope, "target_id": req.TargetID, "already_stopped": true})
 			return
 		}
 	default:
@@ -343,6 +368,10 @@ func (h *Hub) handleRevokeKey(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown key_id"})
 		return
 	}
+	if h.reg.Agents[agentID].Revoked {
+		writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "key_id": keyID, "agent_id": agentID, "already_revoked": true})
+		return
+	}
 	e, err := h.appendLog(identity.OperatorOwnerID, "key_revoke", "operator revoked agent key", map[string]any{
 		"key_id":   keyID,
 		"agent_id": agentID,
@@ -358,6 +387,3 @@ func (h *Hub) handleRevokeKey(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "key_id": keyID, "agent_id": agentID, "log_seq": e.Seq})
 }
-
-// Keep registry import referenced cleanly if future routes use types.
-var _ registry.Owner

@@ -215,6 +215,8 @@ func VerifyEnvelope(env Envelope, opts VerifyOptions) (Payload, []byte, error) {
 
 	// Step 1: Verify signature against key_id, falling back to scan all registered keys
 	// so impersonators who sign with their own key while claiming another key_id are attributed.
+	// Policy: stopped agents remain penalised if they actively impersonate another key or agent
+	// (distinct from honest stopped-sender traffic, which returns 403 with zero penalty).
 	info, known := opts.Dir.LookupByKeyID(env.KeyID)
 	var verified KeyInfo
 	verifiedOK := false

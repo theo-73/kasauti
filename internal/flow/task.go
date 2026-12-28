@@ -12,7 +12,7 @@ import (
 const (
 	StateSubmitted = "SUBMITTED"
 	StateWorking   = "WORKING"
-	StateVerifying = "VERIFYING"
+	StateVerifying = "VERIFYING" // Retained per AGENTS.md; synchronous checks jump from WORKING straight to verdict.
 	StateCompleted = "COMPLETED"
 	StateFailed    = "FAILED"
 	StateRejected  = "REJECTED"

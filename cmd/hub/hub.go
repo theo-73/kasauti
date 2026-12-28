@@ -37,6 +37,7 @@ type Hub struct {
 	stops         *control.StopState
 	nonces        *protocol.NonceStore
 	agentLimiter  *control.Limiter
+	inboxLimiter  *control.Limiter
 	badSigLimiter *control.Limiter
 	regLimiter    *control.Limiter
 	stepTimeout   time.Duration
@@ -97,6 +98,7 @@ func NewWithConfig(logPath string, stepTimeout, offerTimeout, grantTTL time.Dura
 		stops:         control.NewStopState(),
 		nonces:        protocol.NewNonceStore(),
 		agentLimiter:  control.NewLimiter(control.MaxMessagesPerSec, control.MaxMessagesPerSec),
+		inboxLimiter:  control.NewLimiter(20, 30),
 		badSigLimiter: control.NewLimiter(control.MaxBadSigPerSec, control.MaxBadSigPerSec),
 		regLimiter:    control.NewLimiter(5, 10),
 		stepTimeout:   stepTimeout,

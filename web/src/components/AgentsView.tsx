@@ -24,7 +24,13 @@ export function AgentsView({
   onOpenWhy,
 }: AgentsViewProps) {
   const ownerMap = new Map(owners.map((o) => [o.owner_id, o]));
+  const sortedOwners = [...owners].sort((a, b) => {
+    if (a.approved !== b.approved) return a.approved ? 1 : -1;
+    return a.reg_seq - b.reg_seq;
+  });
   const [confirmRevoke, setConfirmRevoke] = useState<string>('');
+  const [confirmStop, setConfirmStop] = useState<string>('');
+  const [copyMsg, setCopyMsg] = useState<string>('');
 
   useEffect(() => {
     if (!confirmRevoke) return;
@@ -32,13 +38,39 @@ export function AgentsView({
     return () => clearTimeout(t);
   }, [confirmRevoke]);
 
+  useEffect(() => {
+    if (!confirmStop) return;
+    const t = setTimeout(() => setConfirmStop(''), 4000);
+    return () => clearTimeout(t);
+  }, [confirmStop]);
+
+  const copyId = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyMsg(`Copied ${label}`);
+    } catch {
+      setCopyMsg('Copy failed — select manually');
+    }
+    window.setTimeout(() => setCopyMsg(''), 2500);
+  };
+
   return (
     <div className="space-y-8">
-      <div className="border-b border-[var(--border-soft)] pb-4">
-        <h2 className="font-display text-2xl tracking-tight text-[var(--ink-primary)]">Agents & Owners</h2>
-        <p className="mt-1 text-sm text-[var(--ink-secondary)]">
-          Identity comes from Ed25519 public keys, never display names. Scores never grant permissions or skip checks.
-        </p>
+      <div className="border-b border-[var(--border-soft)] pb-4 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="font-display text-2xl tracking-tight text-[var(--ink-primary)]">Agents & Owners</h2>
+          <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+            Identity comes from Ed25519 public keys, never display names. Scores never grant permissions or skip checks.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {!hasToken && (owners.length > 0 || agents.length > 0) && (
+            <span className="text-[var(--state-warn-ink)]">Enter operator token in header to run controls.</span>
+          )}
+          {copyMsg && (
+            <span role="status" className="font-medium text-[var(--ink-secondary)]">{copyMsg}</span>
+          )}
+        </div>
       </div>
 
       <section className="space-y-3">
@@ -57,10 +89,21 @@ export function AgentsView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-soft)]">
-                {owners.map((o) => (
+                {sortedOwners.map((o) => (
                   <tr key={o.owner_id}>
                     <td className="py-3 pr-4 font-medium text-[var(--ink-primary)]">{o.name}</td>
-                    <td className="py-3 pr-4 font-mono-num text-xs text-[var(--ink-secondary)]">{o.owner_id}</td>
+                    <td className="py-3 pr-4">
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono-num text-xs text-[var(--ink-secondary)]">
+                        <span>{shortId(o.owner_id)}</span>
+                        <button
+                          type="button"
+                          onClick={() => void copyId(o.owner_id, 'owner_id')}
+                          className="touch-target px-1.5 text-[11px] underline underline-offset-2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    </td>
                     <td className="py-3 pr-4">
                       <StatusBadge state={o.approved ? 'approved' : 'pending_approval'} label={o.approved ? 'APPROVED' : 'PENDING APPROVAL'} />
                     </td>
@@ -123,14 +166,39 @@ export function AgentsView({
                         ? 'ACTIVE'
                         : 'OWNER PENDING';
                   const armed = confirmRevoke === a.key_id;
+                  const stopArmed = confirmStop === a.agent_id;
                   return (
                     <tr key={a.agent_id}>
                       <td className="py-3 pr-4">
                         <div className="font-medium text-[var(--ink-primary)]">{a.name}</div>
-                        <div className="font-mono-num text-xs text-[var(--ink-muted)]">{shortId(a.agent_id)}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono-num text-xs text-[var(--ink-muted)]">
+                          <span>{shortId(a.agent_id)}</span>
+                          <button
+                            type="button"
+                            onClick={() => void copyId(a.agent_id, 'agent_id')}
+                            className="touch-target px-1 text-[11px] underline underline-offset-2 hover:text-[var(--ink-primary)]"
+                          >
+                            Copy ID
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void copyId(a.key_id, 'key_id')}
+                            className="touch-target px-1 text-[11px] underline underline-offset-2 hover:text-[var(--ink-primary)]"
+                          >
+                            Copy Key
+                          </button>
+                        </div>
                         <div className="font-mono-num text-[11px] text-[var(--ink-muted)]">
                           key {shortId(a.key_id)} · {a.task_count} task(s) · reg #{a.reg_seq}
                         </div>
+                        <details className="text-[11px] text-[var(--ink-secondary)] mt-0.5">
+                          <summary className="cursor-pointer min-h-[44px] inline-flex items-center hover:text-[var(--ink-primary)]">
+                            Profile public key
+                          </summary>
+                          <div className="font-mono-num break-all rounded bg-[var(--surface-subtle)] p-2 mt-1 max-w-xs">
+                            {a.public_key}
+                          </div>
+                        </details>
                       </td>
                       <td className="py-3 pr-4 text-xs text-[var(--ink-secondary)]">
                         <div>{ow?.name ?? 'unknown'}</div>
@@ -144,7 +212,7 @@ export function AgentsView({
                         <button
                           type="button"
                           onClick={() => onOpenWhy({ agentId: a.agent_id, skill: a.skills[0] })}
-                          className="text-left underline decoration-[var(--border-strong)] underline-offset-4 hover:decoration-[var(--accent)]"
+                          className="touch-target text-left underline decoration-[var(--border-strong)] underline-offset-4 hover:decoration-[var(--accent)]"
                         >
                           <span className="font-semibold font-mono-num text-[var(--ink-primary)]">
                             {a.score.effective_score.toFixed(2)}
@@ -167,11 +235,24 @@ export function AgentsView({
                           <button
                             type="button"
                             disabled={!hasToken || a.stopped}
-                            onClick={() => void onStopAgent(a.agent_id)}
-                            className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-[var(--state-fail-border)] px-3 text-xs font-medium text-[var(--state-fail-ink)] hover:bg-[var(--state-fail-bg)] disabled:opacity-60 disabled:cursor-not-allowed ui-fade"
+                            onClick={() => {
+                              if (!stopArmed) {
+                                setConfirmStop(a.agent_id);
+                                return;
+                              }
+                              setConfirmStop('');
+                              void onStopAgent(a.agent_id);
+                            }}
+                            title={hasToken ? 'Stop agent immediately (click twice to confirm)' : 'Enter operator token in header first'}
+                            className="touch-target inline-flex items-center gap-1.5 rounded-lg border px-3 text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed ui-fade"
+                            style={
+                              stopArmed
+                                ? { backgroundColor: 'var(--stop-bg)', color: 'var(--stop-ink)', borderColor: 'var(--stop-bg)' }
+                                : { borderColor: 'var(--state-fail-border)', color: 'var(--state-fail-ink)' }
+                            }
                           >
                             <StopOctagonIcon className="w-3.5 h-3.5" />
-                            <span>Stop</span>
+                            <span>{stopArmed ? 'Confirm Stop?' : 'Stop'}</span>
                           </button>
                           <button
                             type="button"
@@ -184,6 +265,7 @@ export function AgentsView({
                               setConfirmRevoke('');
                               void onRevokeKey(a.key_id);
                             }}
+                            title={hasToken ? 'Revoke key permanently (click twice to confirm)' : 'Enter operator token in header first'}
                             className="touch-target inline-flex items-center gap-1.5 rounded-lg border px-3 text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed ui-fade"
                             style={
                               armed
@@ -192,7 +274,7 @@ export function AgentsView({
                             }
                           >
                             <KeyIcon className="w-3.5 h-3.5" />
-                            <span>{armed ? 'Confirm Revoke' : 'Revoke'}</span>
+                            <span>{armed ? 'Confirm Revoke?' : 'Revoke'}</span>
                           </button>
                         </div>
                       </td>

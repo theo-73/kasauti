@@ -77,12 +77,22 @@ func (h *Hub) rebuildLocked() error {
 			h.taskSeq++
 		case "task_reject":
 			var d struct {
-				TaskID string `json:"task_id"`
+				TaskID            string `json:"task_id"`
+				RequesterOwner    string `json:"requester_owner,omitempty"`
+				StartedByOperator *bool  `json:"started_by_operator,omitempty"`
 			}
 			if err := identity.UnmarshalStrict(e.Data, &d); err != nil {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)
 			}
-			t := flow.NewTask(d.TaskID, identity.OperatorOwnerID, e.Time, true)
+			reqOwner := d.RequesterOwner
+			if reqOwner == "" {
+				reqOwner = identity.OperatorOwnerID
+			}
+			startedByOp := true
+			if d.StartedByOperator != nil {
+				startedByOp = *d.StartedByOperator
+			}
+			t := flow.NewTask(d.TaskID, reqOwner, e.Time, startedByOp)
 			t.State = flow.StateRejected
 			t.Reason = e.Reason
 			h.reg.Tasks[d.TaskID] = t
@@ -98,7 +108,7 @@ func (h *Hub) rebuildLocked() error {
 				t.State = flow.StateCanceled
 				t.Reason = e.Reason
 				for _, sr := range t.Steps {
-					if sr.Status == "pending" {
+					if sr.Status == "pending" || sr.Status == "offered" || sr.Status == "accepted" {
 						sr.Status = "canceled"
 					}
 				}
@@ -117,7 +127,10 @@ func (h *Hub) rebuildLocked() error {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)
 			}
 			if t, ok := h.reg.Tasks[d.TaskID]; ok {
-				sr := t.Steps[d.Step]
+				sr, ok := t.Steps[d.Step]
+				if !ok {
+					return fmt.Errorf("replay seq %d: unknown step %q", e.Seq, d.Step)
+				}
 				sr.Status = "offered"
 				sr.AssignedAgent = d.AgentID
 				sr.GrantID = d.GrantID
@@ -148,7 +161,10 @@ func (h *Hub) rebuildLocked() error {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)
 			}
 			if t, ok := h.reg.Tasks[d.TaskID]; ok {
-				sr := t.Steps[d.Step]
+				sr, ok := t.Steps[d.Step]
+				if !ok {
+					return fmt.Errorf("replay seq %d: unknown step %q", e.Seq, d.Step)
+				}
 				sr.Status = "accepted"
 				sr.AcceptedAt = e.Time
 				t.UpdatedAt = e.Time
@@ -163,7 +179,10 @@ func (h *Hub) rebuildLocked() error {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)
 			}
 			if t, ok := h.reg.Tasks[d.TaskID]; ok {
-				sr := t.Steps[d.Step]
+				sr, ok := t.Steps[d.Step]
+				if !ok {
+					return fmt.Errorf("replay seq %d: unknown step %q", e.Seq, d.Step)
+				}
 				sr.Status = "pending"
 				sr.Reason = e.Reason
 				if d.AgentID != "" && !contains(sr.ExcludedAgents, d.AgentID) {
@@ -181,6 +200,7 @@ func (h *Hub) rebuildLocked() error {
 				CleanSummary *flow.CleanSummary `json:"clean_summary,omitempty"`
 				Stats        *verify.Stats      `json:"stats,omitempty"`
 				Template     string             `json:"template,omitempty"`
+				CreditReason string             `json:"credit_reason,omitempty"`
 			}
 			if err := identity.UnmarshalStrict(e.Data, &d); err != nil {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)
@@ -191,10 +211,17 @@ func (h *Hub) rebuildLocked() error {
 				}
 			}
 			if t, ok := h.reg.Tasks[d.TaskID]; ok {
-				sr := t.Steps[d.Step]
+				sr, ok := t.Steps[d.Step]
+				if !ok {
+					return fmt.Errorf("replay seq %d: unknown step %q", e.Seq, d.Step)
+				}
+				_, _, creditReason, _, _ := h.ledger.RecordPass(d.AgentID, sr.RequesterOwner, d.TaskID, d.Step, t.StartedByOperator, e.Seq)
+				if d.CreditReason != "" {
+					creditReason = d.CreditReason
+				}
 				sr.Status = "passed"
 				sr.Verdict = "pass"
-				sr.Reason = e.Reason
+				sr.Reason = e.Reason + "; " + creditReason
 				sr.LogSeq = e.Seq
 				t.UpdatedAt = e.Time
 				if d.CleanSummary != nil {
@@ -207,7 +234,6 @@ func (h *Hub) rebuildLocked() error {
 					t.ReportTemplate = d.Template
 					t.FinalReport = d.Content
 				}
-				h.ledger.RecordPass(d.AgentID, sr.RequesterOwner, d.TaskID, d.Step, t.StartedByOperator, e.Seq)
 			}
 		case "step_verify_fail":
 			var d struct {
@@ -219,7 +245,10 @@ func (h *Hub) rebuildLocked() error {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)
 			}
 			if t, ok := h.reg.Tasks[d.TaskID]; ok {
-				sr := t.Steps[d.Step]
+				sr, ok := t.Steps[d.Step]
+				if !ok {
+					return fmt.Errorf("replay seq %d: unknown step %q", e.Seq, d.Step)
+				}
 				sr.Status = "failed"
 				sr.Verdict = "fail"
 				sr.Reason = e.Reason
@@ -232,23 +261,27 @@ func (h *Hub) rebuildLocked() error {
 			}
 		case "step_timeout":
 			var d struct {
-				TaskID  string `json:"task_id"`
-				Step    string `json:"step"`
-				AgentID string `json:"agent_id"`
+				TaskID      string   `json:"task_id"`
+				Step        string   `json:"step"`
+				AgentID     string   `json:"agent_id"`
+				ScoreBefore *float64 `json:"score_before,omitempty"`
 			}
 			if err := identity.UnmarshalStrict(e.Data, &d); err != nil {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)
 			}
 			if t, ok := h.reg.Tasks[d.TaskID]; ok {
-				sr := t.Steps[d.Step]
+				sr, ok := t.Steps[d.Step]
+				if !ok {
+					return fmt.Errorf("replay seq %d: unknown step %q", e.Seq, d.Step)
+				}
+				before, after := h.ledger.RecordFailure(d.AgentID, d.TaskID, d.Step, "failure_timeout", e.Reason, e.Seq)
 				sr.Status = "failed"
 				sr.Verdict = "fail"
-				sr.Reason = e.Reason
+				sr.Reason = fmt.Sprintf("%s (score %.2f -> %.2f)", e.Reason, before, after)
 				sr.LogSeq = e.Seq
 				if !contains(sr.ExcludedAgents, d.AgentID) {
 					sr.ExcludedAgents = append(sr.ExcludedAgents, d.AgentID)
 				}
-				h.ledger.RecordFailure(d.AgentID, d.TaskID, d.Step, "failure_timeout", e.Reason, e.Seq)
 			}
 		case "offer_timeout":
 			var d struct {
@@ -260,7 +293,10 @@ func (h *Hub) rebuildLocked() error {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)
 			}
 			if t, ok := h.reg.Tasks[d.TaskID]; ok {
-				sr := t.Steps[d.Step]
+				sr, ok := t.Steps[d.Step]
+				if !ok {
+					return fmt.Errorf("replay seq %d: unknown step %q", e.Seq, d.Step)
+				}
 				sr.Status = "pending"
 				sr.Reason = e.Reason
 				if !contains(sr.ExcludedAgents, d.AgentID) {
@@ -278,7 +314,11 @@ func (h *Hub) rebuildLocked() error {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)
 			}
 			if t, ok := h.reg.Tasks[d.TaskID]; ok {
-				t.Steps[d.Step].Reassignments = d.Reassignments
+				sr, ok := t.Steps[d.Step]
+				if !ok {
+					return fmt.Errorf("replay seq %d: unknown step %q", e.Seq, d.Step)
+				}
+				sr.Reassignments = d.Reassignments
 			}
 		case "message_reject":
 			var d struct {

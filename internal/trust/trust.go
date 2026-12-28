@@ -158,6 +158,22 @@ func (l *Ledger) Effective(agentID string) ScoreView {
 	}
 }
 
+// PreviewPassCredit computes rooted-credit outcome without mutating the ledger.
+func (l *Ledger) PreviewPassCredit(agentID, requesterOwner string, startedByOperator bool) (credited bool, kind, reason string) {
+	workerOwner := l.agentOwner[agentID]
+	pairKey := requesterOwner + "\x00" + agentID
+	switch {
+	case !startedByOperator:
+		return false, "pass_unrooted", "task did not start from operator (rooted credit rule: +0)"
+	case requesterOwner == "" || requesterOwner == workerOwner:
+		return false, "pass_same_owner", "requester and worker share owner (self-dealing rule: +0)"
+	case l.pairCredits[pairKey] >= MaxPassesPerPair:
+		return false, "pass_cap_reached", fmt.Sprintf("requester owner already credited %d passes to this worker (cap reached: +0)", MaxPassesPerPair)
+	default:
+		return true, "pass_credited", "operator-rooted checked pass credited (+1 P)"
+	}
+}
+
 // RecordPass evaluates rooted-credit rules for a verified step pass.
 // A pass earns credit only when: startedByOperator, requesterOwner != workerOwner,
 // and fewer than 3 prior credited passes exist for (requesterOwner, workerAgentID).
@@ -167,30 +183,13 @@ func (l *Ledger) RecordPass(agentID, requesterOwner, taskID, step string, starte
 	pairKey := requesterOwner + "\x00" + agentID
 	edgeKey := requesterOwner + "\x00" + workerOwner
 
-	switch {
-	case !startedByOperator:
-		kind = "pass_unrooted"
-		reason = "task did not start from operator (rooted credit rule: +0)"
-		if requesterOwner != "" && workerOwner != "" {
-			l.attemptedEdges[edgeKey]++
-		}
-	case requesterOwner == "" || requesterOwner == workerOwner:
-		kind = "pass_same_owner"
-		reason = "requester and worker share owner (self-dealing rule: +0)"
-		if requesterOwner != "" && workerOwner != "" {
-			l.attemptedEdges[edgeKey]++
-		}
-	case l.pairCredits[pairKey] >= MaxPassesPerPair:
-		kind = "pass_cap_reached"
-		reason = fmt.Sprintf("requester owner already credited %d passes to this worker (cap reached: +0)", MaxPassesPerPair)
-		l.attemptedEdges[edgeKey]++
-	default:
-		credited = true
-		kind = "pass_credited"
-		reason = "operator-rooted checked pass credited (+1 P)"
+	credited, kind, reason = l.PreviewPassCredit(agentID, requesterOwner, startedByOperator)
+	if credited {
 		l.passes[agentID]++
 		l.pairCredits[pairKey]++
 		l.creditedEdges[edgeKey]++
+	} else if requesterOwner != "" && workerOwner != "" {
+		l.attemptedEdges[edgeKey]++
 	}
 
 	after = l.Effective(agentID).EffectiveScore

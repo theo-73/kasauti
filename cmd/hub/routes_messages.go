@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"kasauti/internal/discovery"
@@ -109,6 +110,10 @@ func (h *Hub) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "sender agent is stopped", "code": protocol.CodeStoppedSender})
 		return
 	}
+	if owner := h.reg.Owners[sender.OwnerID]; owner == nil || !owner.Approved {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "sender owner is not approved", "code": "owner_not_approved"})
+		return
+	}
 
 	switch p.Type {
 	case protocol.TypeOffer:
@@ -143,8 +148,12 @@ func (h *Hub) processPeerTaskLocked(w http.ResponseWriter, p protocol.Payload) {
 	sender := h.reg.Agents[p.From]
 	nextSeq := h.taskSeq + 1
 	taskID := fmt.Sprintf("task_%d_%s", nextSeq, randomID(""))
-	if err := verify.ValidateCSVHeader(req.CSV); err != nil {
-		if _, logErr := h.appendLog(p.From, "task_reject", err.Error(), map[string]any{"task_id": taskID}); logErr != nil {
+	if _, _, err := verify.CleanCSV(req.CSV); err != nil {
+		if _, logErr := h.appendLog(p.From, "task_reject", err.Error(), map[string]any{
+			"task_id":             taskID,
+			"requester_owner":     sender.OwnerID,
+			"started_by_operator": false,
+		}); logErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": logErr.Error()})
 			return
 		}
@@ -283,8 +292,8 @@ func (h *Hub) processAcceptLocked(w http.ResponseWriter, p protocol.Payload) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
 		return
 	}
-	sr := task.Steps[body.Step]
-	if sr.AssignedAgent != p.From || sr.GrantID != g.GrantID || sr.Status != "offered" {
+	sr, ok := task.Steps[body.Step]
+	if !ok || sr.AssignedAgent != p.From || sr.GrantID != g.GrantID || sr.Status != "offered" {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "step offer mismatch"})
 		return
 	}
@@ -368,8 +377,8 @@ func (h *Hub) processResultLocked(w http.ResponseWriter, p protocol.Payload) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
 		return
 	}
-	sr := task.Steps[body.Step]
-	if sr.AssignedAgent != p.From || sr.GrantID != g.GrantID || sr.Status != "accepted" {
+	sr, ok := task.Steps[body.Step]
+	if !ok || sr.AssignedAgent != p.From || sr.GrantID != g.GrantID || sr.Status != "accepted" {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "result does not match accepted offer"})
 		return
 	}
@@ -377,7 +386,16 @@ func (h *Hub) processResultLocked(w http.ResponseWriter, p protocol.Payload) {
 	rawCSV := h.reg.Artifacts[flow.ArtifactID(task.ID, "raw.csv")]
 	wantClean, wantRows, err := verify.CleanCSV(rawCSV)
 	if err != nil {
-		h.failStepLocked(w, task, sr, "hub failed to recompute raw CSV: "+err.Error())
+		// Never penalise a worker for an unparseable task CSV owned by the requester.
+		failReason := "hub failed to parse task raw CSV (no worker penalty): " + err.Error()
+		if _, logErr := h.appendLog(identity.HubID, "task_fail", failReason, map[string]any{"task_id": task.ID}); logErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": logErr.Error()})
+			return
+		}
+		task.State = flow.StateFailed
+		task.Reason = failReason
+		task.UpdatedAt = nowStr()
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": failReason, "penalized": ""})
 		return
 	}
 
@@ -398,6 +416,7 @@ func (h *Hub) processResultLocked(w http.ResponseWriter, p protocol.Payload) {
 			DroppedByReason: wantClean.DroppedByReason,
 		}
 		before := h.ledger.Effective(p.From).EffectiveScore
+		_, _, previewReason := h.ledger.PreviewPassCredit(p.From, sr.RequesterOwner, task.StartedByOperator)
 		e, err := h.appendLog(identity.HubID, "step_verify_pass", "clean rows reconciled exactly", map[string]any{
 			"task_id":       task.ID,
 			"step":          flow.StepClean,
@@ -405,6 +424,7 @@ func (h *Hub) processResultLocked(w http.ResponseWriter, p protocol.Payload) {
 			"artifact":      writeOut,
 			"content":       wantClean.CleanCSV,
 			"clean_summary": summary,
+			"credit_reason": previewReason,
 		})
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -438,13 +458,15 @@ func (h *Hub) processResultLocked(w http.ResponseWriter, p protocol.Payload) {
 		}
 		statsJSON, _ := identity.MarshalStrict(wantStats)
 		before := h.ledger.Effective(p.From).EffectiveScore
+		_, _, previewReason := h.ledger.PreviewPassCredit(p.From, sr.RequesterOwner, task.StartedByOperator)
 		e, err := h.appendLog(identity.HubID, "step_verify_pass", "stats matched hub recomputation exactly", map[string]any{
-			"task_id":  task.ID,
-			"step":     flow.StepAnalyse,
-			"agent_id": p.From,
-			"artifact": writeOut,
-			"content":  string(statsJSON),
-			"stats":    wantStats,
+			"task_id":       task.ID,
+			"step":          flow.StepAnalyse,
+			"agent_id":      p.From,
+			"artifact":      writeOut,
+			"content":       string(statsJSON),
+			"stats":         wantStats,
+			"credit_reason": previewReason,
 		})
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -474,13 +496,15 @@ func (h *Hub) processResultLocked(w http.ResponseWriter, p protocol.Payload) {
 			return
 		}
 		before := h.ledger.Effective(p.From).EffectiveScore
+		_, _, previewReason := h.ledger.PreviewPassCredit(p.From, sr.RequesterOwner, task.StartedByOperator)
 		e, err := h.appendLog(identity.HubID, "step_verify_pass", "report placeholders verified and filled by hub", map[string]any{
-			"task_id":  task.ID,
-			"step":     flow.StepReport,
-			"agent_id": p.From,
-			"artifact": writeOut,
-			"content":  filled,
-			"template": body.ReportTemplate,
+			"task_id":       task.ID,
+			"step":          flow.StepReport,
+			"agent_id":      p.From,
+			"artifact":      writeOut,
+			"content":       filled,
+			"template":      body.ReportTemplate,
+			"credit_reason": previewReason,
 		})
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -551,6 +575,14 @@ func (h *Hub) processReviewLocked(w http.ResponseWriter, p protocol.Payload) {
 	var body flow.ReviewBody
 	if err := identity.UnmarshalStrict(p.Body, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid review body"})
+		return
+	}
+	if strings.TrimSpace(body.TargetAgent) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "review target_agent is required"})
+		return
+	}
+	if _, ok := h.reg.Agents[body.TargetAgent]; !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown review target_agent"})
 		return
 	}
 	if body.Rating < 1 || body.Rating > 5 {

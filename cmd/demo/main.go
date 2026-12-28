@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"kasauti/internal/auditlog"
 	"kasauti/internal/flow"
@@ -113,7 +114,11 @@ func run() error {
 		fmt.Printf("Registered & approved %s (%s, owner %s)\n", r.name, agentID, ownerID)
 	}
 
-	csvBytes, err := os.ReadFile(filepath.Join("testdata", "sales.csv"))
+	root, err := findRepoRoot()
+	if err != nil {
+		return err
+	}
+	csvBytes, err := os.ReadFile(filepath.Join(root, "testdata", "sales.csv"))
 	if err != nil {
 		return fmt.Errorf("read testdata/sales.csv: %w", err)
 	}
@@ -132,7 +137,7 @@ func run() error {
 	for _, step := range flow.StepOrder {
 		sr := task.Steps[step]
 		fmt.Printf("  step %-7s  agent=%s  verdict=%s  reason=%s  log_seq=%d\n",
-			step, sr.AssignedAgent, sr.Verdict, sr.Reason, sr.LogSeq)
+			step, sr.AssignedAgent, sr.Verdict, stripControl(sr.Reason), sr.LogSeq)
 	}
 	if task.Stats != nil {
 		fmt.Printf("\nStats: rows_in=%d kept=%d dropped=%d total=%s (%d paise)\n",
@@ -142,7 +147,7 @@ func run() error {
 		fmt.Printf("By region: %v\n", task.Stats.ByRegion)
 		fmt.Printf("By month: %v\n", task.Stats.ByMonth)
 	}
-	fmt.Printf("\nFinal report:\n  %s\n", task.FinalReport)
+	fmt.Printf("\nFinal report:\n  %s\n", stripControl(task.FinalReport))
 
 	count, err := auditlog.VerifyFile(logPath)
 	if err != nil {
@@ -156,6 +161,35 @@ func run() error {
 	return nil
 }
 
+func findRepoRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("could not find go.mod above %s", dir)
+		}
+		dir = parent
+	}
+}
+
+func stripControl(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			b.WriteRune(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func buildBinary(pkg, out string) error {
 	cmd := exec.Command("go", "build", "-o", out, pkg)
 	cmd.Stdout = os.Stdout
@@ -167,8 +201,15 @@ func killAndWait(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
-	_ = cmd.Process.Kill()
-	_ = cmd.Wait()
+	_ = cmd.Process.Signal(os.Interrupt)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+	}
 }
 
 func readStartupKV(r io.Reader, want int, timeout time.Duration) (map[string]string, error) {
