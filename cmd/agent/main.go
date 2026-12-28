@@ -249,6 +249,7 @@ func main() {
 	defer ticker.Stop()
 
 	pollErrs := 0
+	waitingApproval := false
 	for {
 		select {
 		case <-sigCh:
@@ -256,6 +257,14 @@ func main() {
 		case <-ticker.C:
 			msgs, code, err := pollInbox(client, *hubURL, agentKP, agentID)
 			if err != nil {
+				if code == http.StatusForbidden && strings.Contains(err.Error(), "owner_not_approved") {
+					if !waitingApproval {
+						fmt.Fprintf(os.Stderr, "agent %s waiting for operator owner approval\n", agentID)
+						waitingApproval = true
+					}
+					time.Sleep(250 * time.Millisecond)
+					continue
+				}
 				if code == http.StatusForbidden || code == http.StatusUnauthorized {
 					fmt.Fprintf(os.Stderr, "agent %s halted: %v\n", agentID, err)
 					return
@@ -271,6 +280,7 @@ func main() {
 				continue
 			}
 			pollErrs = 0
+			waitingApproval = false
 			for _, msg := range msgs {
 				if handleInboxMessage(client, *hubURL, *role, agentKP, agentID, hubPub, msg) {
 					return

@@ -201,6 +201,11 @@ func killAndWait(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
+	if runtime.GOOS == "windows" {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return
+	}
 	_ = cmd.Process.Signal(os.Interrupt)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()

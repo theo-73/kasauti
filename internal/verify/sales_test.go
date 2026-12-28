@@ -150,4 +150,18 @@ func TestReportTemplateVerification(t *testing.T) {
 			t.Fatalf("case %q should have failed", tc.name)
 		}
 	}
+
+	// Repeating {by_region} inside an <=8 KB template must not bypass MaxFilledReportBytes.
+	bigStats := stats
+	bigStats.ByRegion = make(map[string]int64, 10)
+	for i := 0; i < 10; i++ {
+		bigStats.ByRegion[string(rune('A'+i))+"_Region"] = 100
+	}
+	bomb := "{rows_in} {rows_kept} {rows_dropped} {total} " + strings.Repeat("{by_region}", 600)
+	if len(bomb) > MaxTemplateBytes {
+		t.Fatalf("bomb template unexpectedly exceeded MaxTemplateBytes: %d", len(bomb))
+	}
+	if _, err := VerifyAndFillReport(bomb, bigStats); err == nil {
+		t.Fatal("expected expanded report bomb to be rejected")
+	}
 }

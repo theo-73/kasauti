@@ -23,7 +23,8 @@ const (
 	ReasonBadPrice         = "bad_price"
 	ReasonDuplicateOrderID = "duplicate_order_id"
 
-	MaxTemplateBytes = 8192
+	MaxTemplateBytes     = 8192
+	MaxFilledReportBytes = 65536
 )
 
 var expectedHeader = []string{"order_id", "date", "region", "product", "quantity", "unit_price"}
@@ -401,6 +402,9 @@ func VerifyAndFillReport(tmpl string, stats Stats) (string, error) {
 			return "", errors.New("unmatched closing brace in report template")
 		}
 		if ch != '{' {
+			if out.Len()+1 > MaxFilledReportBytes {
+				return "", fmt.Errorf("filled report exceeds %d bytes", MaxFilledReportBytes)
+			}
 			out.WriteByte(ch)
 			continue
 		}
@@ -416,7 +420,11 @@ func VerifyAndFillReport(tmpl string, stats Stats) (string, error) {
 			return "", fmt.Errorf("unknown placeholder {%s}", name)
 		}
 		seen[name] = true
-		out.WriteString(values[name])
+		val := values[name]
+		if out.Len()+len(val) > MaxFilledReportBytes {
+			return "", fmt.Errorf("filled report exceeds %d bytes", MaxFilledReportBytes)
+		}
+		out.WriteString(val)
 		i += end + 1
 	}
 

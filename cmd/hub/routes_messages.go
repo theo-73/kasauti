@@ -103,14 +103,17 @@ func (h *Hub) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 
 	sender, ok := h.reg.Agents[p.From]
 	if !ok || sender.Revoked {
+		_, _ = h.appendLog(p.From, "message_reject", "key revoked or unknown", map[string]any{"code": protocol.CodeRevokedKey, "penalize_agent_id": ""})
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "key revoked or unknown", "code": protocol.CodeRevokedKey})
 		return
 	}
 	if h.stops.IsAgentStopped(p.From) || sender.Stopped {
+		_, _ = h.appendLog(p.From, "message_reject", "sender agent is stopped", map[string]any{"code": protocol.CodeStoppedSender, "penalize_agent_id": ""})
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "sender agent is stopped", "code": protocol.CodeStoppedSender})
 		return
 	}
 	if owner := h.reg.Owners[sender.OwnerID]; owner == nil || !owner.Approved {
+		_, _ = h.appendLog(p.From, "message_reject", "sender owner is not approved", map[string]any{"code": "owner_not_approved", "penalize_agent_id": ""})
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "sender owner is not approved", "code": "owner_not_approved"})
 		return
 	}
@@ -418,13 +421,14 @@ func (h *Hub) processResultLocked(w http.ResponseWriter, p protocol.Payload) {
 		before := h.ledger.Effective(p.From).EffectiveScore
 		_, _, previewReason := h.ledger.PreviewPassCredit(p.From, sr.RequesterOwner, task.StartedByOperator)
 		e, err := h.appendLog(identity.HubID, "step_verify_pass", "clean rows reconciled exactly", map[string]any{
-			"task_id":       task.ID,
-			"step":          flow.StepClean,
-			"agent_id":      p.From,
-			"artifact":      writeOut,
-			"content":       wantClean.CleanCSV,
-			"clean_summary": summary,
-			"credit_reason": previewReason,
+			"task_id":         task.ID,
+			"step":            flow.StepClean,
+			"agent_id":        p.From,
+			"requester_owner": sr.RequesterOwner,
+			"artifact":        writeOut,
+			"content":         wantClean.CleanCSV,
+			"clean_summary":   summary,
+			"credit_reason":   previewReason,
 		})
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -460,13 +464,14 @@ func (h *Hub) processResultLocked(w http.ResponseWriter, p protocol.Payload) {
 		before := h.ledger.Effective(p.From).EffectiveScore
 		_, _, previewReason := h.ledger.PreviewPassCredit(p.From, sr.RequesterOwner, task.StartedByOperator)
 		e, err := h.appendLog(identity.HubID, "step_verify_pass", "stats matched hub recomputation exactly", map[string]any{
-			"task_id":       task.ID,
-			"step":          flow.StepAnalyse,
-			"agent_id":      p.From,
-			"artifact":      writeOut,
-			"content":       string(statsJSON),
-			"stats":         wantStats,
-			"credit_reason": previewReason,
+			"task_id":         task.ID,
+			"step":            flow.StepAnalyse,
+			"agent_id":        p.From,
+			"requester_owner": sr.RequesterOwner,
+			"artifact":        writeOut,
+			"content":         string(statsJSON),
+			"stats":           wantStats,
+			"credit_reason":   previewReason,
 		})
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -498,13 +503,14 @@ func (h *Hub) processResultLocked(w http.ResponseWriter, p protocol.Payload) {
 		before := h.ledger.Effective(p.From).EffectiveScore
 		_, _, previewReason := h.ledger.PreviewPassCredit(p.From, sr.RequesterOwner, task.StartedByOperator)
 		e, err := h.appendLog(identity.HubID, "step_verify_pass", "report placeholders verified and filled by hub", map[string]any{
-			"task_id":       task.ID,
-			"step":          flow.StepReport,
-			"agent_id":      p.From,
-			"artifact":      writeOut,
-			"content":       filled,
-			"template":      body.ReportTemplate,
-			"credit_reason": previewReason,
+			"task_id":         task.ID,
+			"step":            flow.StepReport,
+			"agent_id":        p.From,
+			"requester_owner": sr.RequesterOwner,
+			"artifact":        writeOut,
+			"content":         filled,
+			"template":        body.ReportTemplate,
+			"credit_reason":   previewReason,
 		})
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -591,6 +597,10 @@ func (h *Hub) processReviewLocked(w http.ResponseWriter, p protocol.Payload) {
 	}
 	if len(body.Text) > 500 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "review text exceeds 500 bytes"})
+		return
+	}
+	if identity.HasControlChar(body.Text) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "review text contains control characters"})
 		return
 	}
 	e, err := h.appendLog(p.From, "review_store", "text review stored (worth zero reputation)", map[string]any{

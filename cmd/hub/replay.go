@@ -192,15 +192,16 @@ func (h *Hub) rebuildLocked() error {
 			}
 		case "step_verify_pass":
 			var d struct {
-				TaskID       string             `json:"task_id"`
-				Step         string             `json:"step"`
-				AgentID      string             `json:"agent_id"`
-				Artifact     string             `json:"artifact"`
-				Content      string             `json:"content"`
-				CleanSummary *flow.CleanSummary `json:"clean_summary,omitempty"`
-				Stats        *verify.Stats      `json:"stats,omitempty"`
-				Template     string             `json:"template,omitempty"`
-				CreditReason string             `json:"credit_reason,omitempty"`
+				TaskID         string             `json:"task_id"`
+				Step           string             `json:"step"`
+				AgentID        string             `json:"agent_id"`
+				RequesterOwner string             `json:"requester_owner,omitempty"`
+				Artifact       string             `json:"artifact"`
+				Content        string             `json:"content"`
+				CleanSummary   *flow.CleanSummary `json:"clean_summary,omitempty"`
+				Stats          *verify.Stats      `json:"stats,omitempty"`
+				Template       string             `json:"template,omitempty"`
+				CreditReason   string             `json:"credit_reason,omitempty"`
 			}
 			if err := identity.UnmarshalStrict(e.Data, &d); err != nil {
 				return fmt.Errorf("replay seq %d: %w", e.Seq, err)

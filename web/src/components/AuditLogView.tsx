@@ -160,7 +160,7 @@ export function AuditLogView({ logs }: AuditLogViewProps) {
                     <summary className="cursor-pointer min-h-[44px] inline-flex items-center font-medium hover:text-[var(--ink-primary)]">
                       Inspect JSON payload
                     </summary>
-                    <pre className="mt-1 overflow-x-auto rounded-lg border border-[var(--border-soft)] bg-[var(--surface-subtle)] p-3 font-mono-num text-[11px] text-[var(--ink-primary)] whitespace-pre-wrap break-all">
+                    <pre className="mt-1 max-h-72 overflow-y-auto overflow-x-auto rounded-lg border border-[var(--border-soft)] bg-[var(--surface-subtle)] p-3 font-mono-num text-[11px] text-[var(--ink-primary)] whitespace-pre-wrap break-all">
                       {JSON.stringify(entry.data, null, 2)}
                     </pre>
                   </details>

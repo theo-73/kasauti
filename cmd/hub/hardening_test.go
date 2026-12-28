@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,15 +35,21 @@ func TestImpersonationFloodRateLimitAndActorAndInboxPenalty(t *testing.T) {
 	_, attID, attKP := registerTestAgent(t, h, "ow-a", "attacker", "clean", true, hub.OperatorToken())
 
 	// Step-3 impersonation flood (key_id=attacker, from=victim) must hit 429 and record Actor=attID.
-	got429 := false
-	for i := 0; i < 30; i++ {
-		rr := signAndPost(t, h, attKP, victimID, identity.HubID, "t", protocol.TypeReview, "s3_"+string(rune('a'+i)), flow.ReviewBody{TargetAgent: attID, Rating: 5, Text: "x"})
-		if rr.Code == http.StatusTooManyRequests {
-			got429 = true
-			break
-		}
+	// Send concurrently so slow Windows fsync() cannot refill the 20 msg/s bucket mid-loop.
+	var got429 atomic.Bool
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rr := signAndPost(t, h, attKP, victimID, identity.HubID, "t", protocol.TypeReview, fmt.Sprintf("s3_%d", idx), flow.ReviewBody{TargetAgent: attID, Rating: 5, Text: "x"})
+			if rr.Code == http.StatusTooManyRequests {
+				got429.Store(true)
+			}
+		}(i)
 	}
-	if !got429 {
+	wg.Wait()
+	if !got429.Load() {
 		t.Fatal("expected Step-3 impersonation flood to be rate-limited (429)")
 	}
 	if math.Abs(hub.ledger.Effective(victimID).EffectiveScore-0.50) > 1e-9 {
@@ -409,8 +417,25 @@ func TestUnapprovedOwnerMalformedCSVControlCharsInboxLimiterIdempotencyAndReplay
 	if hub.ledger.Effective(unappID).Failures != 0 {
 		t.Fatal("unapproved rejection must not penalise agent")
 	}
+	// Unapproved owner also blocked on GET /inbox/{agent}.
+	inBody, _ := identity.MarshalStrict(protocol.InboxReadBody{AgentID: unappID})
+	now := time.Now().UTC()
+	inEnv, _ := protocol.SignEnvelope(unappKP, protocol.Payload{
+		Type: protocol.TypeInboxRead, From: unappID, To: identity.HubID, Nonce: "unapp_in",
+		IssuedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(time.Minute).Format(time.RFC3339Nano),
+		Body: jsontext.Value(inBody),
+	})
+	inReq := httptest.NewRequest(http.MethodGet, "/inbox/"+unappID, nil)
+	inReq.Header.Set(protocol.HeaderKeyID, inEnv.KeyID)
+	inReq.Header.Set(protocol.HeaderPayload, inEnv.Payload)
+	inReq.Header.Set(protocol.HeaderSig, inEnv.Sig)
+	inRR := httptest.NewRecorder()
+	h.ServeHTTP(inRR, inReq)
+	if inRR.Code != http.StatusForbidden || !strings.Contains(inRR.Body.String(), "owner_not_approved") {
+		t.Fatalf("unapproved inbox = %d %s, want 403 owner_not_approved", inRR.Code, inRR.Body.String())
+	}
 
-	// 3. Empty/unknown review target_agent rejected.
+	// 3. Empty/unknown/control-char review target_agent/text rejected.
 	owLead, leadID, leadKP := registerTestAgent(t, h, "ow-lead", "lead", "clean", true, hub.OperatorToken())
 	_, anID, anKP := registerTestAgent(t, h, "ow-an", "analyst", "analyse", true, hub.OperatorToken())
 	if rr := signAndPost(t, h, leadKP, leadID, identity.HubID, "r", protocol.TypeReview, "rev_empty", flow.ReviewBody{TargetAgent: "", Rating: 5, Text: "ok"}); rr.Code != http.StatusBadRequest {
@@ -418,6 +443,9 @@ func TestUnapprovedOwnerMalformedCSVControlCharsInboxLimiterIdempotencyAndReplay
 	}
 	if rr := signAndPost(t, h, leadKP, leadID, identity.HubID, "r", protocol.TypeReview, "rev_unk", flow.ReviewBody{TargetAgent: "ag_doesnotexist", Rating: 5, Text: "ok"}); rr.Code != http.StatusNotFound {
 		t.Fatalf("unknown target_agent review = %d, want 404", rr.Code)
+	}
+	if rr := signAndPost(t, h, leadKP, leadID, identity.HubID, "r", protocol.TypeReview, "rev_ctrl", flow.ReviewBody{TargetAgent: anID, Rating: 5, Text: "ok\x1b[31mspoof"}); rr.Code != http.StatusBadRequest {
+		t.Fatalf("control-char review text = %d, want 400", rr.Code)
 	}
 
 	// 4. Malformed CSV (stray quote) rejected on BOTH POST /tasks and peer_task; Lead score stays 0.50.

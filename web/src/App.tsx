@@ -32,6 +32,7 @@ export function App() {
   const [sseError, setSseError] = useState<string>('');
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [why, setWhy] = useState<{ open: boolean; skill?: string; taskId?: string; agentId?: string }>({ open: false });
+  const closeWhy = useCallback(() => setWhy({ open: false }), []);
   const refreshTimer = useRef<number | null>(null);
   const hasConnectedOnce = useRef(false);
 
@@ -202,9 +203,12 @@ export function App() {
                 tabIndex={active ? 0 : -1}
                 aria-selected={active}
                 aria-controls={`console-panel-${t.id}`}
-                onClick={() => setTab(t.id)}
+                onClick={() => {
+                  setTab(t.id);
+                  window.scrollTo({ top: 0 });
+                }}
                 onKeyDown={(e) => onTabKeyDown(e, idx)}
-                className="touch-target px-4 text-sm font-medium border-b-2 whitespace-nowrap ui-fade"
+                className="touch-target shrink-0 px-4 text-sm font-medium border-b-2 whitespace-nowrap ui-fade"
                 style={{
                   borderColor: active ? 'var(--accent)' : 'transparent',
                   color: active ? 'var(--ink-primary)' : 'var(--ink-secondary)',
@@ -327,7 +331,7 @@ export function App() {
         agentId={why.agentId}
         agents={agents}
         logs={logs}
-        onClose={() => setWhy({ open: false })}
+        onClose={closeWhy}
       />
     </div>
   );

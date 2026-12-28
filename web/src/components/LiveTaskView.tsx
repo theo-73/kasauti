@@ -37,6 +37,7 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
   const [showSubmit, setShowSubmit] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmStopTask, setConfirmStopTask] = useState(false);
+  const [uploadErr, setUploadErr] = useState('');
 
   useEffect(() => {
     if (!confirmStopTask) return;
@@ -47,6 +48,12 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setUploadErr('');
+    if (file.size > 1_000_000) {
+      setUploadErr('CSV file exceeds 1 MB limit.');
+      e.target.value = '';
+      return;
+    }
     const text = await file.text();
     setCsv(text);
     e.target.value = '';
@@ -64,6 +71,12 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
     if (!id) return 'unassigned';
     const found = agents.find((a) => a.agent_id === id);
     return found ? `${found.name} (${shortId(id)})` : shortId(id);
+  };
+
+  const agentParts = (id?: string): { name: string; sub: string } => {
+    if (!id) return { name: 'unassigned', sub: '' };
+    const found = agents.find((a) => a.agent_id === id);
+    return { name: found ? found.name : shortId(id), sub: found ? shortId(id) : '' };
   };
 
   const { nodes, edges } = useMemo(() => {
@@ -110,6 +123,7 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
       const checkId = `check-${step}`;
       const verdict = sr?.verdict ?? (status === 'passed' ? 'pass' : status === 'failed' ? 'fail' : status);
 
+      const parts = agentParts(sr?.assigned_agent);
       nodeList.push({
         id: stepId,
         position: { x: xStep, y: 12 },
@@ -120,7 +134,8 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
             <div className="text-left">
               <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)]">Step</div>
               <div className="text-sm font-semibold capitalize text-[var(--ink-primary)]">{step}</div>
-              <div className="mt-0.5 text-xs text-[var(--ink-secondary)] truncate">{agentName(sr?.assigned_agent)}</div>
+              <div className="mt-0.5 text-xs text-[var(--ink-secondary)] truncate">{parts.name}</div>
+              {parts.sub && <div className="text-[11px] font-mono-num text-[var(--ink-muted)] truncate">{parts.sub}</div>}
               <div className="mt-1.5 flex items-center justify-between gap-2">
                 <StatusBadge state={status} />
                 <span className="text-[11px] font-mono-num text-[var(--ink-muted)]">try {sr?.attempts ?? 0}</span>
@@ -268,6 +283,7 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
               <span className="text-xs text-[var(--ink-muted)]">order_id,date,region,product,quantity,unit_price</span>
             </div>
           </div>
+          {uploadErr && <p role="alert" className="text-xs text-[var(--state-fail-ink)]">{uploadErr}</p>}
           <textarea
             id="csv-input"
             rows={8}
@@ -310,7 +326,8 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
             'controls.fitView.ariaLabel': 'Fit task graph to view',
           }}
           fitView
-          fitViewOptions={{ padding: 0.24 }}
+          minZoom={0.25}
+          fitViewOptions={{ padding: '12%' }}
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} size={1} color="var(--border-soft)" />
@@ -349,7 +366,7 @@ export function LiveTaskView({ tasks, owners, agents, hasToken, onSubmitTask, on
                         <span className="text-sm font-semibold capitalize text-[var(--ink-primary)]">{step}</span>
                         <StatusBadge state={sr?.verdict || sr?.status || 'pending'} />
                         <span className="text-xs font-mono-num text-[var(--ink-muted)]">
-                          log #{sr?.log_seq ?? 0} · reassignments {sr?.reassignments ?? 0}
+                          {sr?.log_seq ? `log #${sr.log_seq}` : 'log —'} · reassignments {sr?.reassignments ?? 0}
                         </span>
                       </div>
                       <p className="text-xs text-[var(--ink-secondary)] break-words">

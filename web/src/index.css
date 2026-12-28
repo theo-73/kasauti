@@ -117,4 +117,10 @@
   .react-flow__node {
     font-family: var(--font-sans);
   }
+
+  /* Keep React Flow handles mounted for edge geometry, hidden visually on read-only canvases. */
+  .xyflow-shell .react-flow__handle {
+    opacity: 0;
+    pointer-events: none;
+  }
 }

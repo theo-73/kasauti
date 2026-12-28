@@ -231,7 +231,7 @@ func VerifySignedProfile(sp SignedProfile, ownerPub ed25519.PublicKey) (Profile,
 	if name == "" {
 		return Profile{}, "", errors.New("profile name is required")
 	}
-	if len(name) > 80 {
+	if len(p.Name) > 80 {
 		return Profile{}, "", errors.New("profile name exceeds 80 bytes")
 	}
 	if HasControlChar(p.Name) {
@@ -254,7 +254,7 @@ func VerifySignedProfile(sp SignedProfile, ownerPub ed25519.PublicKey) (Profile,
 		if ts == "" {
 			return Profile{}, "", errors.New("profile contains empty skill")
 		}
-		if len(ts) > 32 {
+		if len(s) > 32 {
 			return Profile{}, "", errors.New("profile skill exceeds 32 bytes")
 		}
 		if HasControlChar(s) {
@@ -269,7 +269,7 @@ func VerifySignedProfile(sp SignedProfile, ownerPub ed25519.PublicKey) (Profile,
 		if tp == "" {
 			return Profile{}, "", errors.New("profile contains empty permission")
 		}
-		if len(tp) > 64 {
+		if len(perm) > 64 {
 			return Profile{}, "", errors.New("profile permission exceeds 64 bytes")
 		}
 		if HasControlChar(perm) {

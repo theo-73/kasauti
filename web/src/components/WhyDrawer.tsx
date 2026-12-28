@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchDiscover, shortId } from '../api';
 import type { Agent, Candidate, LogEntry } from '../types';
 import { CloseIcon } from './Icons';
@@ -34,6 +34,8 @@ export function WhyDrawer({ open, skill, taskId, agentId, agents, logs, onClose 
   const [roundIdx, setRoundIdx] = useState<number>(-1);
   const [liveCandidates, setLiveCandidates] = useState<Candidate[]>([]);
   const [err, setErr] = useState('');
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (skill) setActiveSkill(skill);
@@ -53,7 +55,7 @@ export function WhyDrawer({ open, skill, taskId, agentId, agents, logs, onClose 
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && drawer) {
@@ -78,7 +80,7 @@ export function WhyDrawer({ open, skill, taskId, agentId, agents, logs, onClose 
       document.body.style.overflow = prevOverflow;
       prev?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const snapshots = useMemo(() => {
     if (!taskId) return [];

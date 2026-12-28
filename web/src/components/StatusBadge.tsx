@@ -1,4 +1,4 @@
-import { AlertTriangleIcon, CheckCircleIcon, ClockIcon, StopOctagonIcon, XCircleIcon } from './Icons';
+import { AlertTriangleIcon, CheckCircleIcon, ClockIcon, ShieldIcon, StopOctagonIcon, XCircleIcon } from './Icons';
 
 interface StatusBadgeProps {
   state: string;
@@ -17,7 +17,17 @@ export function StatusBadge({ state, label }: StatusBadgeProps) {
     ink = 'var(--state-pass-ink)';
     border = 'var(--state-pass-border)';
     icon = <CheckCircleIcon className="w-3.5 h-3.5 shrink-0" />;
-  } else if (['failed', 'fail', 'rejected', 'revoked', 'blocked', 'leak'].includes(norm)) {
+  } else if (norm === 'blocked') {
+    bg = 'var(--state-pass-bg)';
+    ink = 'var(--state-pass-ink)';
+    border = 'var(--state-pass-border)';
+    icon = <ShieldIcon className="w-3.5 h-3.5 shrink-0" />;
+  } else if (norm === 'leak') {
+    bg = 'var(--state-warn-bg)';
+    ink = 'var(--state-warn-ink)';
+    border = 'var(--state-warn-border)';
+    icon = <AlertTriangleIcon className="w-3.5 h-3.5 shrink-0" />;
+  } else if (['failed', 'fail', 'rejected', 'revoked'].includes(norm)) {
     bg = 'var(--state-fail-bg)';
     ink = 'var(--state-fail-ink)';
     border = 'var(--state-fail-border)';

@@ -52,6 +52,10 @@ func (h *Hub) handleGetInbox(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "agent is stopped"})
 		return
 	}
+	if owner := h.reg.Owners[a.OwnerID]; owner == nil || !owner.Approved {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "owner is not approved", "code": "owner_not_approved"})
+		return
+	}
 	msgs, err := h.reg.DrainInbox(agentID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})

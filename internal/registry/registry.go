@@ -177,13 +177,21 @@ func (r *Registry) RegisterAgent(ownerID string, sp identity.SignedProfile) (*Ag
 		return nil, err
 	}
 	r.NextRegSeq++
+	skills := make([]string, len(profile.Skills))
+	for i, s := range profile.Skills {
+		skills[i] = strings.TrimSpace(s)
+	}
+	perms := make([]string, len(profile.Permissions))
+	for i, p := range profile.Permissions {
+		perms[i] = strings.TrimSpace(p)
+	}
 	a := &Agent{
 		AgentID:     agentID,
 		KeyID:       profile.KeyID,
-		Name:        profile.Name,
+		Name:        strings.TrimSpace(profile.Name),
 		OwnerID:     ownerID,
-		Skills:      slices.Clone(profile.Skills),
-		Permissions: slices.Clone(profile.Permissions),
+		Skills:      skills,
+		Permissions: perms,
 		PublicKey:   pub,
 		PubKeyB64:   profile.PublicKey,
 		RegSeq:      r.NextRegSeq,

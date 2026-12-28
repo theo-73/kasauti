@@ -32,8 +32,10 @@ function OwnerNode({ data }: NodeProps<Node<OwnerNodeData>>) {
     >
       <Handle id="left-tgt" type="target" position={Position.Left} />
       <Handle id="right-src" type="source" position={Position.Right} />
-      <Handle id="top-src" type="source" position={Position.Top} style={{ left: '35%' }} />
-      <Handle id="top-tgt" type="target" position={Position.Top} style={{ left: '65%' }} />
+      <Handle id="top-src-c" type="source" position={Position.Top} style={{ left: '25%' }} />
+      <Handle id="top-tgt-c" type="target" position={Position.Top} style={{ left: '75%' }} />
+      <Handle id="top-src-u" type="source" position={Position.Top} style={{ left: '40%' }} />
+      <Handle id="top-tgt-u" type="target" position={Position.Top} style={{ left: '60%' }} />
       <Handle id="bottom-src" type="source" position={Position.Bottom} style={{ left: '65%' }} />
       <Handle id="bottom-tgt" type="target" position={Position.Bottom} style={{ left: '35%' }} />
       <div className="text-xs font-semibold text-[var(--ink-primary)] truncate">{data.label}</div>
@@ -119,9 +121,9 @@ export function TrustGraphView({ owners, agents, logs, creditedEdges, attemptedE
         const fromIdx = idxMap.get(e.from_owner) ?? 0;
         const toIdx = idxMap.get(e.to_owner) ?? 0;
         const reverse = fromIdx > toIdx;
-        // Route reverse ring arrows over the top and dual uncredited arrows along the bottom so nothing overlaps cards.
-        const sourceHandle = reverse ? 'top-src' : e.credited ? 'right-src' : 'bottom-src';
-        const targetHandle = reverse ? 'top-tgt' : e.credited ? 'left-tgt' : 'bottom-tgt';
+        // Separate reverse/dual arrows across distinct handle lanes so none stack identically.
+        const sourceHandle = reverse ? (e.credited ? 'top-src-c' : 'top-src-u') : e.credited ? 'right-src' : 'bottom-src';
+        const targetHandle = reverse ? (e.credited ? 'top-tgt-c' : 'top-tgt-u') : e.credited ? 'left-tgt' : 'bottom-tgt';
         return {
           id: `${e.credited ? 'c' : 'a'}-${i}-${e.from_owner}-${e.to_owner}`,
           source: e.from_owner,
@@ -156,10 +158,21 @@ export function TrustGraphView({ owners, agents, logs, creditedEdges, attemptedE
     for (const l of logs) {
       if (l.action !== 'step_verify_pass') continue;
       const ag = logStrField(l, 'agent_id');
-      const ow = ownerOfAgent.get(ag);
-      if (!ow) continue;
+      const toOw = ownerOfAgent.get(ag);
+      const fromOw = logStrField(l, 'requester_owner');
+      if (!toOw) continue;
+      if (fromOw) {
+        const k = ringSet(fromOw, toOw);
+        if (wanted.has(k) && fromOw !== toOw) {
+          const arr = out.get(k) ?? [];
+          arr.push(l.seq);
+          out.set(k, arr);
+        }
+        continue;
+      }
+      // Fallback for older logs without requester_owner.
       for (const r of rings) {
-        if (ow === r.owner_a || ow === r.owner_b) {
+        if (toOw === r.owner_a || toOw === r.owner_b) {
           const k = ringSet(r.owner_a, r.owner_b);
           if (wanted.has(k)) {
             const arr = out.get(k) ?? [];
@@ -215,7 +228,8 @@ export function TrustGraphView({ owners, agents, logs, creditedEdges, attemptedE
               if (d) setSelectedEdge(d);
             }}
             fitView
-            fitViewOptions={{ padding: 0.34 }}
+            minZoom={0.25}
+            fitViewOptions={{ padding: '14%' }}
             proOptions={{ hideAttribution: true }}
           >
             <Background gap={22} size={1} color="var(--border-soft)" />
